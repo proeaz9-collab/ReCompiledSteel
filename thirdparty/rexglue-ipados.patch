@@ -456,6 +456,85 @@ index 914b311..19640d7 100644
    const MacOSVulkanRuntimePaths macos_runtime_paths = DetectMacOSVulkanRuntimePaths();
    ConfigureMacOSVulkanEnvironment(macos_runtime_paths);
  
+diff --git a/src/ui/windowed_app_context_sdl.cpp b/src/ui/windowed_app_context_sdl.cpp
+index dc0b4c2..e703c2a 100644
+--- a/src/ui/windowed_app_context_sdl.cpp
++++ b/src/ui/windowed_app_context_sdl.cpp
+@@ -41,7 +41,11 @@ bool SDLWindowedAppContext::Initialize() {
+   // Picked before SDL_InitSubSystem, long before a graphics instance can say
+   // which surface extensions it has, so the cvar is the escape hatch.
+   std::string requested_driver = REXCVAR_GET(video_driver);
+-#if REX_PLATFORM_MAC
++#if REX_PLATFORM_MAC && TARGET_OS_IOS
++  if (requested_driver.empty()) {
++    requested_driver = "uikit";
++  }
++#elif REX_PLATFORM_MAC
+   // macOS presents via a CAMetalLayer surface obtained from the Cocoa driver.
+   if (requested_driver.empty()) {
+     requested_driver = "cocoa";
+diff --git a/src/ui/windowed_app_main_sdl.cpp b/src/ui/windowed_app_main_sdl.cpp
+index 77bb1dc..1cd2436 100644
+--- a/src/ui/windowed_app_main_sdl.cpp
++++ b/src/ui/windowed_app_main_sdl.cpp
+@@ -22,6 +22,13 @@
+ #include <rex/ui/windowed_app.h>
+ #include <rex/ui/windowed_app_context_sdl.h>
+ 
++#if REX_PLATFORM_MAC && TARGET_OS_IOS
++#include <SDL3/SDL_filesystem.h>
++#include <SDL3/SDL_video.h>
++#include <filesystem>
++#include <fstream>
++#endif
++
+ #if REX_PLATFORM_WIN32
+ #ifndef WIN32_LEAN_AND_MEAN
+ #define WIN32_LEAN_AND_MEAN
+@@ -37,6 +44,13 @@
+ namespace {
+ 
+ int RunWindowedApp(int argc, char** argv) {
++#if REX_PLATFORM_MAC && TARGET_OS_IOS
++  std::ofstream startup;
++  if (const char* documents = SDL_GetUserFolder(SDL_FOLDER_DOCUMENTS)) {
++    startup.open(std::filesystem::path(documents) / "startup.log");
++    startup << "Starting ReCompiled Steel on iPadOS." << std::endl;
++  }
++#endif
+   auto remaining = rex::cvar::Init(argc, argv);
+   rex::cvar::ApplyEnvironment();
+   rex::InitLoggingEarly();
+@@ -45,8 +59,15 @@ int RunWindowedApp(int argc, char** argv) {
+   {
+     rex::ui::SDLWindowedAppContext app_context;
+     if (!app_context.Initialize()) {
++#if REX_PLATFORM_MAC && TARGET_OS_IOS
++      startup << "SDL initialization failed: " << SDL_GetError() << std::endl;
++#endif
+       return EXIT_FAILURE;
+     }
++#if REX_PLATFORM_MAC && TARGET_OS_IOS
++    const char* video_driver = SDL_GetCurrentVideoDriver();
++    startup << "SDL video driver: " << (video_driver ? video_driver : "unknown") << std::endl;
++#endif
+ 
+ #if REX_PLATFORM_WIN32
+     // Apartment-threaded COM for shell dialogs.
+@@ -66,7 +87,12 @@ int RunWindowedApp(int argc, char** argv) {
+     }
+     app->SetParsedArguments(std::move(parsed));
+ 
+-    result = app->OnInitialize() ? app_context.RunMainMessageLoop() : EXIT_FAILURE;
++    const bool initialized = app->OnInitialize();
++#if REX_PLATFORM_MAC && TARGET_OS_IOS
++    startup << (initialized ? "Application initialized." : "Application initialization failed.")
++            << std::endl;
++#endif
++    result = initialized ? app_context.RunMainMessageLoop() : EXIT_FAILURE;
+ 
+     app->InvokeOnDestroy();
+   }
 diff --git a/thirdparty/CMakeLists.txt b/thirdparty/CMakeLists.txt
 index f527be5..3fa8255 100644
 --- a/thirdparty/CMakeLists.txt
