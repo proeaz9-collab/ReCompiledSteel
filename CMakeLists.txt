@@ -269,6 +269,7 @@ elseif(ANDROID)
     set_target_properties(realsteel PROPERTIES OUTPUT_NAME main)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     add_executable(realsteel MACOSX_BUNDLE ${REALSTEEL_SOURCES})
+    target_sources(realsteel PRIVATE tools/setup/install.cpp tools/setup/stfs.cpp)
     set_target_properties(realsteel PROPERTIES
         MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/ios/Info.plist.in"
         MACOSX_BUNDLE_GUI_IDENTIFIER "com.recompiledsteel.ipados"

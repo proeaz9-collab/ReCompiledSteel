@@ -372,6 +372,56 @@ index fc46d86..ae17745 100644
  add_library(rex::runtime ALIAS rexruntime)
  add_library(rex::system ALIAS rexruntime)
  add_library(rex::kernel ALIAS rexruntime)
+diff --git a/src/ui/rex_app.cpp b/src/ui/rex_app.cpp
+index b94fe9e..2f22270 100644
+--- a/src/ui/rex_app.cpp
++++ b/src/ui/rex_app.cpp
+@@ -41,6 +41,9 @@
+ 
+ #include <fmt/format.h>
+ #include <imgui.h>
++#if REX_PLATFORM_MAC && TARGET_OS_IOS
++#include <SDL3/SDL_filesystem.h>
++#endif
+ 
+ #include <algorithm>
+ #include <filesystem>
+@@ -103,7 +106,16 @@ bool ReXApp::OnInitialize() {
+ }
+ 
+ bool ReXApp::SetupEnvironment() {
+-  auto exe_dir = rex::filesystem::GetExecutableFolder();
++#if REX_PLATFORM_MAC && TARGET_OS_IOS
++  const char* documents = SDL_GetUserFolder(SDL_FOLDER_DOCUMENTS);
++  if (!documents) {
++    REXLOG_ERROR("Could not open the app's Documents directory: {}", SDL_GetError());
++    return false;
++  }
++  const std::filesystem::path data_dir(documents);
++#else
++  const auto data_dir = rex::filesystem::GetExecutableFolder();
++#endif
+ 
+   std::filesystem::path game_dir;
+   std::string game_data_cvar = REXCVAR_GET(game_data_root);
+@@ -143,7 +155,7 @@ bool ReXApp::SetupEnvironment() {
+   }
+ 
+   PathConfig path_config{game_dir,  user_dir,     update_dir,
+-                         cache_dir, metadata_dir, exe_dir / (std::string(GetName()) + ".toml")};
++                         cache_dir, metadata_dir, data_dir / (std::string(GetName()) + ".toml")};
+   OnConfigurePaths(path_config);
+   game_data_root_ = path_config.game_data_root;
+   user_data_root_ = path_config.user_data_root;
+@@ -168,7 +180,7 @@ bool ReXApp::SetupEnvironment() {
+                                         log_level_str, category_levels);
+   if (log_file_cvar.empty()) {
+     log_config.app_name = std::string(GetName());
+-    log_config.log_dir = (exe_dir / "logs").string();
++    log_config.log_dir = (data_dir / "logs").string();
+   }
+ 
+   rex::InitLogging(log_config);
 diff --git a/src/ui/vulkan/vulkan_instance.cpp b/src/ui/vulkan/vulkan_instance.cpp
 index 914b311..19640d7 100644
 --- a/src/ui/vulkan/vulkan_instance.cpp

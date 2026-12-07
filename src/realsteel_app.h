@@ -28,6 +28,10 @@
 #ifdef __APPLE__
 #include <TargetConditionals.h>
 #endif
+#if defined(__APPLE__) && TARGET_OS_IOS
+#include "tools/setup/install.h"
+#include <fstream>
+#endif
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -203,6 +207,7 @@ class RealsteelApp : public rex::ReXApp {
     // point elsewhere.
     const std::filesystem::path exe = AppRoot();
     std::error_code ec;
+    std::string install_error;
 #if defined(__ANDROID__) || (defined(__APPLE__) && TARGET_OS_IOS)
     if (paths.user_data_root.empty()) paths.user_data_root = exe / "user";
     std::filesystem::create_directories(paths.user_data_root, ec);
@@ -215,6 +220,36 @@ class RealsteelApp : public rex::ReXApp {
         std::filesystem::is_directory(exe / "tu" / "pac", ec)) {
       paths.update_data_root = exe / "tu";
     }
+#if defined(__APPLE__) && TARGET_OS_IOS
+    // On iPad, Files can unzip the original archives. The in-app installer
+    // then reads the Xbox packages from the Import folder.
+    if (!exe.empty() && paths.game_data_root.empty() && paths.update_data_root.empty()) {
+      const auto installed = exe / "Installed";
+      const auto marker = installed / ".complete";
+      const auto import = exe / "Import";
+      std::filesystem::create_directories(import, ec);
+      if (!ec && !std::filesystem::is_regular_file(marker, ec)) {
+        const auto packages = rs::setup::ScanFolder(import);
+        if (!packages.game.empty() && !packages.update.empty()) {
+          const rs::setup::Plan plan{packages.game, packages.update, {}, installed,
+                                     paths.user_data_root};
+          const bool ok = rs::setup::Run(plan, [](const std::string& line) {
+            REXLOG_INFO("[installer] {}", line);
+          }, {}, &install_error);
+          if (ok && !std::ofstream(marker)) {
+            install_error = "Could not save the installation status.";
+          }
+        }
+      }
+      if (install_error.empty() && std::filesystem::is_regular_file(marker, ec) &&
+          std::filesystem::is_regular_file(installed / "game" / "default.xex", ec) &&
+          std::filesystem::is_regular_file(installed / "game" / "default.xexp", ec) &&
+          std::filesystem::is_directory(installed / "tu" / "pac", ec)) {
+        paths.game_data_root = installed / "game";
+        paths.update_data_root = installed / "tu";
+      }
+    }
+#endif
     // Nothing to play, or the game without its title update: the recompiled
     // code is the updated game's, so the original default.xex alone starts at
     // an address it does not have (2026-10-13, an Android report). Say what
@@ -235,14 +270,15 @@ class RealsteelApp : public rex::ReXApp {
       const char* how = "Press \"Install game files\" in the launcher and pick the folder with "
                         "your Xbox 360 files: it installs the game, its title update and your add-ons.";
 #elif defined(__APPLE__) && TARGET_OS_IOS
-      const char* how = "Use Files to copy the extracted game and tu folders into "
-                        "ReCompiled Steel on this iPad.";
+      const char* how = "In Files, unzip the game and Title Update archives into "
+                        "On My iPad > ReCompiled Steel > Import. Then reopen the app.";
 #else
       const char* how = "Run realsteel-setup in this folder and point it at your Xbox 360 "
                         "files: it installs the game, its title update and your add-ons.";
 #endif
-      REXLOG_ERROR("{} {}", what, how);
-      const std::string text = std::string(what) + "\n\n" + how;
+      const std::string reason = install_error.empty() ? what : install_error;
+      REXLOG_ERROR("{} {}", reason, how);
+      const std::string text = reason + "\n\n" + how;
 #ifdef _WIN32
       MessageBoxA(nullptr, text.c_str(), "ReCompiled Steel", MB_OK | MB_ICONINFORMATION);
 #else
