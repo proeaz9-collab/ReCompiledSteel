@@ -1,3 +1,56 @@
+diff --git a/cmake/rexglueConfig.cmake.in b/cmake/rexglueConfig.cmake.in
+index ff7f132..22c4097 100644
+--- a/cmake/rexglueConfig.cmake.in
++++ b/cmake/rexglueConfig.cmake.in
+@@ -21,7 +21,7 @@ set(REXGLUE_USE_VULKAN @REXGLUE_USE_VULKAN@)
+ if(REXGLUE_USE_VULKAN)
+     find_dependency(VulkanHeaders CONFIG)
+     find_dependency(VulkanMemoryAllocator CONFIG)
+-    if(APPLE)
++    if(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+         if(NOT TARGET rex::vulkan-loader)
+             add_library(rex::vulkan-loader SHARED IMPORTED)
+             set_target_properties(rex::vulkan-loader PROPERTIES
+diff --git a/cmake/rexglue_helpers.cmake b/cmake/rexglue_helpers.cmake
+index 41e6dce..25f49fe 100644
+--- a/cmake/rexglue_helpers.cmake
++++ b/cmake/rexglue_helpers.cmake
+@@ -56,7 +56,12 @@ function(rexglue_apply_target_settings target_name)
+     endif()
+ 
+     if(NOT MSVC)
+-        if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
++        if(APPLE AND CMAKE_OSX_ARCHITECTURES)
++            set(target_processor "${CMAKE_OSX_ARCHITECTURES}")
++        else()
++            set(target_processor "${CMAKE_SYSTEM_PROCESSOR}")
++        endif()
++        if(target_processor MATCHES "^(x86_64|AMD64)$")
+             target_compile_options(${target_name} PRIVATE -msse4.1)
+         endif()
+     endif()
+@@ -166,7 +171,7 @@ function(rexglue_configure_target target_name)
+         unset(_plugin_target)
+     endforeach()
+ 
+-    if(APPLE AND REXGLUE_USE_VULKAN)
++    if(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS" AND REXGLUE_USE_VULKAN)
+         _rexglue_stage_macos_vulkan_runtime(${target_name})
+     endif()
+ endfunction()
+diff --git a/cmake/rexglue_install.cmake b/cmake/rexglue_install.cmake
+index 8a87844..723d764 100644
+--- a/cmake/rexglue_install.cmake
++++ b/cmake/rexglue_install.cmake
+@@ -137,7 +137,7 @@ if(REXGLUE_USE_D3D12)
+     )
+ endif()
+ 
+-if(APPLE AND REXGLUE_USE_VULKAN)
++if(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS" AND REXGLUE_USE_VULKAN)
+     install(FILES "$<TARGET_FILE:Vulkan::Loader>"
+         DESTINATION ${CMAKE_INSTALL_LIBDIR}
+         RENAME libvulkan.1.dylib
 diff --git a/include/rex/thread/fiber.h b/include/rex/thread/fiber.h
 index 352af67..078e5e3 100644
 --- a/include/rex/thread/fiber.h
@@ -253,3 +306,25 @@ index b52bf39..6d520f1 100644
    auto full_path = MakeShmName(path);
    shm_unlink(full_path.c_str());
  #endif
+diff --git a/thirdparty/CMakeLists.txt b/thirdparty/CMakeLists.txt
+index f527be5..650503e 100644
+--- a/thirdparty/CMakeLists.txt
++++ b/thirdparty/CMakeLists.txt
+@@ -49,7 +49,7 @@ if(REXGLUE_USE_VULKAN)
+         vulkan-headers vulkan-memory-allocator
+         spirv-headers spirv-tools glslang
+     )
+-    if(APPLE)
++    if(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+         list(APPEND REQUIRED_SUBMODULES vulkan-loader moltenvk)
+     endif()
+ endif()
+@@ -201,7 +201,7 @@ if(REXGLUE_USE_VULKAN)
+     set(VMA_ENABLE_INSTALL ON CACHE BOOL "" FORCE)
+     add_subdirectory(vulkan-memory-allocator)
+ 
+-    if(APPLE)
++    if(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+         # Build the loader and MoltenVK revisions shipped by the pinned SDK.
+         # They remain runtime-loaded; no Vulkan implementation is linked into
+         # rexglue itself.
