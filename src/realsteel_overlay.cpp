@@ -1616,8 +1616,11 @@ void UiTick() {
     realsteel::keyboard::SetTyping(false);
   }
   {
-    const float tw = float(g_window->GetActualPhysicalWidth());
-    const float th = float(g_window->GetActualPhysicalHeight());
+    // ImGui draws in logical coordinates. Use the same scale for touch
+    // layout and hit testing, including on Retina displays.
+    const float scale = float(g_window->GetMediumDpi()) / float(g_window->GetDpi());
+    const float tw = float(g_window->GetActualPhysicalWidth()) * scale;
+    const float th = float(g_window->GetActualPhysicalHeight()) * scale;
     realsteel::touch::Tick(tw, th, g_page != nullptr || g_achievements != nullptr);
     const bool want_touch = realsteel::touch::Visible();
     if (want_touch && g_touch_controls == nullptr) {

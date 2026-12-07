@@ -21,7 +21,7 @@ struct PadState;
 namespace realsteel::touch {
 
 // UI thread, every overlay tick: decides whether the controls show and reads
-// the fingers (window size in pixels).
+// the fingers in the same logical coordinates ImGui uses for drawing.
 void Tick(float width, float height, bool page_open);
 // UI thread, inside an ImGui frame: draws the controls.
 void Draw(ImDrawList* draw_list, ImFont* font, float width, float height);

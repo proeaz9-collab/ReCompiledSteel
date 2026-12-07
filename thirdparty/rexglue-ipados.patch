@@ -456,6 +456,26 @@ index 914b311..19640d7 100644
    const MacOSVulkanRuntimePaths macos_runtime_paths = DetectMacOSVulkanRuntimePaths();
    ConfigureMacOSVulkanEnvironment(macos_runtime_paths);
  
+diff --git a/src/ui/window_sdl.cpp b/src/ui/window_sdl.cpp
+index 2251429..d81772c 100644
+--- a/src/ui/window_sdl.cpp
++++ b/src/ui/window_sdl.cpp
+@@ -442,6 +442,15 @@ void WindowSDL::HandlePaintEvent() {
+ void WindowSDL::HandleWindowEvent(SDL_Event& event) {
+   WindowDestructionReceiver destruction_receiver(this);
+   switch (event.type) {
++#if REX_PLATFORM_MAC && TARGET_OS_IOS
++    case SDL_EVENT_WINDOW_METAL_VIEW_RESIZED: {
++      int width = 0, height = 0;
++      if (SDL_GetWindowSizeInPixels(sdl_window_, &width, &height) && width > 0 && height > 0) {
++        OnActualSizeUpdate(uint32_t(width), uint32_t(height), destruction_receiver);
++      }
++      break;
++    }
++#endif
+     case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+       OnActualSizeUpdate(uint32_t(event.window.data1), uint32_t(event.window.data2),
+                          destruction_receiver);
 diff --git a/src/ui/windowed_app_context_sdl.cpp b/src/ui/windowed_app_context_sdl.cpp
 index dc0b4c2..e703c2a 100644
 --- a/src/ui/windowed_app_context_sdl.cpp

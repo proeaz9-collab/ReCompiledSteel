@@ -56,6 +56,10 @@ void Attach(rex::ui::Window* window) {
       const void* layer = metal_view ? SDL_Metal_GetLayer(metal_view) : nullptr;
       const auto loader = SDL_Vulkan_GetVkGetInstanceProcAddr();
       if (layer && loader) {
+        int width = 0, height = 0;
+        if (SDL_GetWindowSizeInPixels(sdl_window, &width, &height) && width > 0 && height > 0) {
+          native_present::SetHostWindowSize(uint32_t(width), uint32_t(height));
+        }
         native_present::SetHostWindowMetal(layer, reinterpret_cast<void*>(loader));
       } else {
         REXLOG_ERROR("[host-window] unable to create a Metal view: {}", SDL_GetError());

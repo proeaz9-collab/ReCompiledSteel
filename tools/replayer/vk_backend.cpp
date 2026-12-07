@@ -469,6 +469,7 @@ class Backend {
   bool have_colorspace_ext_ = false;  // VK_EXT_swapchain_colorspace
   bool have_hdr_metadata_ = false;    // VK_EXT_hdr_metadata
   VkExtent2D sc_extent_ = {0, 0};
+  VkExtent2D sc_host_extent_ = {0, 0};  // host size at the last Metal swapchain creation
   VkSemaphore acquire_sem_ = VK_NULL_HANDLE;
   VkSemaphore render_sem_ = VK_NULL_HANDLE;
   bool swapchain_dirty_ = false;
@@ -2694,6 +2695,14 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
     uint32_t w = 0, h = 0;
     options_.window_size(&w, &h);
     if (w != 0 && h != 0 && (w != sc_extent_.width || h != sc_extent_.height)) {
+      swapchain_dirty_ = true;
+    }
+  }
+  if (options_.window && options_.metal_layer != nullptr && options_.window_size != nullptr) {
+    VkExtent2D extent{};
+    options_.window_size(&extent.width, &extent.height);
+    if (extent.width && extent.height &&
+        (extent.width != sc_host_extent_.width || extent.height != sc_host_extent_.height)) {
       swapchain_dirty_ = true;
     }
   }
@@ -5264,8 +5273,15 @@ void Backend::PumpMessages() {}
 #endif
 
 bool Backend::CreateSwapchain() {
-  VkSurfaceCapabilitiesKHR caps;
-  VK_CHECK(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(phys_, surface_, &caps));
+  if (options_.metal_layer != nullptr && options_.window_size != nullptr) {
+    options_.window_size(&sc_host_extent_.width, &sc_host_extent_.height);
+  }
+  VkSurfaceCapabilitiesKHR caps{};
+  const VkResult capabilities = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(phys_, surface_, &caps);
+  if (capabilities != VK_SUCCESS) {
+    std::printf("[vk] surface capabilities query failed: %d\n", int(capabilities));
+    return false;
+  }
   uint32_t fmt_count = 0;
   vkGetPhysicalDeviceSurfaceFormatsKHR(phys_, surface_, &fmt_count, nullptr);
   std::vector<VkSurfaceFormatKHR> fmts(fmt_count);

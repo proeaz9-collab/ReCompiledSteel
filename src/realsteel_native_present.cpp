@@ -421,10 +421,11 @@ bool AndroidWindowReady(rs::vk::Renderer& renderer) {
   return true;
 }
 #endif
-std::atomic<uint32_t> g_host_width{0}, g_host_height{0};
+std::atomic<uint64_t> g_host_size{0};
 void HostWindowSize(uint32_t* width, uint32_t* height) {
-  *width = g_host_width.load();
-  *height = g_host_height.load();
+  const uint64_t size = g_host_size.load();
+  *width = uint32_t(size >> 32);
+  *height = uint32_t(size);
 }
 std::atomic<bool> g_failed{false};
 std::atomic<bool> g_worker_started{false};
@@ -911,8 +912,7 @@ void SetHostWindowLinux(void* x11_display, unsigned long x11_window,
 }
 
 void SetHostWindowSize(uint32_t width, uint32_t height) {
-  g_host_width.store(width);
-  g_host_height.store(height);
+  g_host_size.store((uint64_t(width) << 32) | height);
 }
 
 void NoteGuestTiming(uint64_t frame_end_ns, uint64_t serialize_ns,
