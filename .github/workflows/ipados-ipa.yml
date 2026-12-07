@@ -107,8 +107,11 @@ jobs:
           app="$RUNNER_TEMP/realsteel-ios/realsteel.app"
           test -f "$app/Info.plist"
           for binary in realsteel Frameworks/rexruntime.framework/rexruntime Frameworks/MoltenVK.framework/MoltenVK; do
-            xcrun lipo -verify_arch arm64 "$app/$binary"
-            xcrun vtool -show-build "$app/$binary" | grep -E 'platform IOS$'
+            xcrun lipo "$app/$binary" -verify_arch arm64
+            xcrun vtool -show-build "$app/$binary" | awk '
+              $1 == "platform" && $2 == "IOS" { print; device = 1 }
+              END { exit !device }
+            '
           done
           mkdir -p "$RUNNER_TEMP/package/Payload"
           ditto "$app" "$RUNNER_TEMP/package/Payload/ReCompiled Steel.app"
