@@ -14,6 +14,7 @@
 #define VK_USE_PLATFORM_WIN32_KHR
 #endif
 #include <volk.h>
+#include <vulkan/vulkan_metal.h>
 #ifdef _WIN32
 #include <windows.h>  // volk only forward-declares HWND/HINSTANCE
 #endif
@@ -1155,7 +1156,11 @@ bool Backend::InitVulkan(bool validation) {
     volkInitializeCustom(g_custom_loader);
     std::printf("[vk] Vulkan loader: CUSTOM GPU driver (chosen in the launcher)\n");
   } else {
-    VK_CHECK(volkInitialize());
+    const VkResult loader_result = volkInitialize();
+    if (loader_result != VK_SUCCESS) {
+      std::printf("[vk] Vulkan loader initialization failed: %d\n", int(loader_result));
+      return false;
+    }
   }
 
   VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
@@ -1174,22 +1179,35 @@ bool Backend::InitVulkan(bool validation) {
                                  : "VK_KHR_xlib_surface"
 #endif
   };
-  std::vector<const char*> inst_ext_list(inst_exts, inst_exts + sizeof(inst_exts) / sizeof(inst_exts[0]));
+  std::vector<const char*> inst_ext_list;
+  if (options_.window && options_.metal_layer != nullptr) {
+    inst_ext_list = {VK_KHR_SURFACE_EXTENSION_NAME,
+                     VK_EXT_METAL_SURFACE_EXTENSION_NAME};
+  } else if (options_.window) {
+    inst_ext_list.assign(std::begin(inst_exts), std::end(inst_exts));
+  }
+  // MoltenVK is a portability implementation and may be hidden by the
+  // Vulkan loader unless the application opts in to enumeration.
   if (options_.window) {
-    // HDR colour spaces for the swapchain, where the loader offers them.
-    uint32_t count = 0;
-    vkEnumerateInstanceExtensionProperties(nullptr, &count, nullptr);
-    std::vector<VkExtensionProperties> available(count);
-    vkEnumerateInstanceExtensionProperties(nullptr, &count, available.data());
-    for (const VkExtensionProperties& e : available) {
-      if (std::strcmp(e.extensionName, VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME) == 0) {
+    uint32_t extension_count = 0;
+    vkEnumerateInstanceExtensionProperties(nullptr, &extension_count, nullptr);
+    std::vector<VkExtensionProperties> instance_extensions(extension_count);
+    vkEnumerateInstanceExtensionProperties(nullptr, &extension_count,
+                                           instance_extensions.data());
+    for (const VkExtensionProperties& extension : instance_extensions) {
+      if (options_.metal_layer != nullptr &&
+          std::strcmp(extension.extensionName, VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME) == 0) {
+        inst_ext_list.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
+        ici.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+      }
+      if (std::strcmp(extension.extensionName, VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME) == 0) {
         inst_ext_list.push_back(VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME);
         have_colorspace_ext_ = true;
       }
     }
-    ici.enabledExtensionCount = uint32_t(inst_ext_list.size());
-    ici.ppEnabledExtensionNames = inst_ext_list.data();
   }
+  ici.enabledExtensionCount = uint32_t(inst_ext_list.size());
+  ici.ppEnabledExtensionNames = inst_ext_list.data();
   const char* layers[] = {"VK_LAYER_KHRONOS_validation"};
   if (validation) {
     // The validation layer ships with the LunarG SDK / vkconfig, not with
@@ -1212,7 +1230,11 @@ bool Backend::InitVulkan(bool validation) {
       std::printf("[vk] validation layer not installed — continuing without\n");
     }
   }
-  VK_CHECK(vkCreateInstance(&ici, nullptr, &instance_));
+  const VkResult instance_result = vkCreateInstance(&ici, nullptr, &instance_);
+  if (instance_result != VK_SUCCESS) {
+    std::printf("[vk] Vulkan instance creation failed: %d\n", int(instance_result));
+    return false;
+  }
   volkLoadInstance(instance_);
 
   uint32_t count = 0;
@@ -1340,6 +1362,10 @@ bool Backend::InitVulkan(bool validation) {
   };
   std::vector<const char*> dev_exts;
   if (options_.window) dev_exts.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+  // The Vulkan spec requires enabling this extension whenever the selected
+  // device advertises it. The name is in the beta headers, which we don't use.
+  constexpr char kPortabilitySubset[] = "VK_KHR_portability_subset";
+  if (has_ext(kPortabilitySubset)) dev_exts.push_back(kPortabilitySubset);
   std::string missing;
   auto need_ext = [&](const char* name) {
     if (has_ext(name)) {
@@ -5157,7 +5183,7 @@ void Backend::PumpMessages() {
   if (g_window_closed) window_open_ = false;
 }
 #else
-// Linux: only the host-window case (the game's SDL window). The surface is
+// Outside Windows, present into the host's existing window. The surface is
 // created through vkGetInstanceProcAddr with locally declared create-info
 // structs, so the build needs neither the X11 nor the Wayland headers.
 bool Backend::CreateWindowSurface() {
@@ -5182,7 +5208,13 @@ bool Backend::CreateWindowSurface() {
     void* window;
   };
   VkResult r = VK_ERROR_EXTENSION_NOT_PRESENT;
-  if (options_.android_window != nullptr) {
+  if (options_.metal_layer != nullptr) {
+    const auto create_surface = reinterpret_cast<PFN_vkCreateMetalSurfaceEXT>(
+        vkGetInstanceProcAddr(instance_, "vkCreateMetalSurfaceEXT"));
+    VkMetalSurfaceCreateInfoEXT ci{VK_STRUCTURE_TYPE_METAL_SURFACE_CREATE_INFO_EXT};
+    ci.pLayer = static_cast<const CAMetalLayer*>(options_.metal_layer);
+    if (create_surface != nullptr) r = create_surface(instance_, &ci, nullptr, &surface_);
+  } else if (options_.android_window != nullptr) {
     using Fn = VkResult(VKAPI_PTR*)(VkInstance, const AndroidSurfaceCreateInfo*,
                                     const VkAllocationCallbacks*, VkSurfaceKHR*);
     const Fn fn = reinterpret_cast<Fn>(

@@ -97,12 +97,16 @@ struct RenderOptions {
   void* wayland_surface = nullptr;
   // Android (2026-10-11): the activity's ANativeWindow, from SDL.
   void* android_window = nullptr;
+  // CAMetalLayer from the host view. The host keeps it alive until the
+  // renderer destroys its Vulkan surface.
+  const void* metal_layer = nullptr;
   // Pixel size of the host window right now. Needed where the surface has no
   // size of its own (Wayland) and to notice resizes there.
   void (*window_size)(uint32_t* width, uint32_t* height) = nullptr;
   bool HasHostWindow() const {
     return external_window != nullptr || x11_display != nullptr ||
-           wayland_display != nullptr || android_window != nullptr;
+           wayland_display != nullptr || android_window != nullptr ||
+           metal_layer != nullptr;
   }
   // Internal resolution multiplier (1-4): every render target, viewport and
   // copy is scaled, guest-space bookkeeping stays in 1280x720 units; the
