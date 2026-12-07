@@ -1,3 +1,18 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 9b3cdf5..724966c 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -260,7 +260,9 @@ add_subdirectory(src/graphics)
+ add_subdirectory(src/system)
+ add_subdirectory(src/kernel)
+ add_subdirectory(src/codegen)
+-add_subdirectory(src/rexglue)
++if(NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
++    add_subdirectory(src/rexglue)
++endif()
+ 
+ # Add tests subdirectory if tests are enabled
+ if(REXGLUE_BUILD_TESTS)
 diff --git a/cmake/rexglueConfig.cmake.in b/cmake/rexglueConfig.cmake.in
 index ff7f132..22c4097 100644
 --- a/cmake/rexglueConfig.cmake.in
@@ -39,10 +54,29 @@ index 41e6dce..25f49fe 100644
      endif()
  endfunction()
 diff --git a/cmake/rexglue_install.cmake b/cmake/rexglue_install.cmake
-index 8a87844..723d764 100644
+index 8a87844..6ca0927 100644
 --- a/cmake/rexglue_install.cmake
 +++ b/cmake/rexglue_install.cmake
-@@ -137,7 +137,7 @@ if(REXGLUE_USE_D3D12)
+@@ -52,11 +52,13 @@ install(TARGETS ${REXGLUE_INSTALL_TARGETS}
+ )
+ 
+ # A Debug codegen tool runs an order of magnitude slower, so only Release ships.
+-install(TARGETS rexglue
+-    EXPORT rexglueTargets
+-    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+-    CONFIGURATIONS Release
+-)
++if(TARGET rexglue)
++    install(TARGETS rexglue
++        EXPORT rexglueTargets
++        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
++        CONFIGURATIONS Release
++    )
++endif()
+ 
+ if(REXGLUE_INSTALL_FIDELITYFX_TARGETS)
+     install(TARGETS ${REXGLUE_INSTALL_FIDELITYFX_TARGETS}
+@@ -137,7 +139,7 @@ if(REXGLUE_USE_D3D12)
      )
  endif()
  

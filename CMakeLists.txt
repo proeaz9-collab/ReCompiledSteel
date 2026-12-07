@@ -27,16 +27,23 @@ endif()
 # It only lists the recompiled sources that exist when configuring, so on a
 # fresh tree codegen is run here first (needs work/game/default.xex +
 # default.xexp; a few seconds).
+set(RS_HOST_REXGLUE "" CACHE FILEPATH "Host rexglue executable for cross builds")
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS" AND NOT EXISTS "${RS_HOST_REXGLUE}")
+    message(FATAL_ERROR "Set RS_HOST_REXGLUE to the path of the native Mac rexglue executable.")
+endif()
+
 if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/generated/default_final/sources.cmake"
    AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/work/game/default.xex")
-    if(REXSDK_DIR)
+    if(REXSDK_DIR AND NOT RS_HOST_REXGLUE)
         message(WARNING "First configure with REXSDK_DIR (SDK source tree): run "
                         "'rexglue codegen realsteel_manifest.toml' once, then configure again.")
     else()
-        if(REXSDK_VERSION)
-            find_package(rexglue ${REXSDK_VERSION} EXACT QUIET CONFIG)
-        else()
-            find_package(rexglue 0.10.0 QUIET CONFIG)
+        if(NOT REXSDK_DIR)
+            if(REXSDK_VERSION)
+                find_package(rexglue ${REXSDK_VERSION} EXACT QUIET CONFIG)
+            else()
+                find_package(rexglue 0.10.0 QUIET CONFIG)
+            endif()
         endif()
         set(RS_REXGLUE_EXE "${RS_HOST_REXGLUE}")
         if(NOT RS_REXGLUE_EXE AND TARGET rex::rexglue)
@@ -64,11 +71,13 @@ if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/generated/default_final/sources.cmake
     endif()
 endif()
 include(generated/rexglue.cmake)
-# Cross builds (Android): code generation runs on the build machine, so the
+# Cross builds: code generation runs on the build machine, so the
 # codegen step uses the host SDK's rexglue (RS_HOST_REXGLUE) instead of the
 # target package's.
-set(RS_HOST_REXGLUE "" CACHE FILEPATH "Host rexglue executable for cross builds")
-if(RS_HOST_REXGLUE AND TARGET rex::rexglue)
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS" AND NOT TARGET rex::rexglue)
+    add_executable(rex::rexglue IMPORTED)
+    set_target_properties(rex::rexglue PROPERTIES IMPORTED_LOCATION "${RS_HOST_REXGLUE}")
+elseif(RS_HOST_REXGLUE AND TARGET rex::rexglue)
     foreach(cfg "" _RELEASE _RELWITHDEBINFO _DEBUG _NOCONFIG)
         set_target_properties(rex::rexglue PROPERTIES IMPORTED_LOCATION${cfg} "${RS_HOST_REXGLUE}")
     endforeach()

@@ -19,6 +19,7 @@ Two things are generated and never checked in:
 The GitHub Actions check targets iPadOS 17 and covers the Metal window,
 Vulkan renderer, touch controls and ReXGlue's Arm64 fiber switch and memory mapping.
 Apply `thirdparty/rexglue-ipados.patch` to ReXGlue commit `509ed5b`.
+Set `RS_HOST_REXGLUE` to the native Mac code generator when configuring the app.
 The full app bundle requires an iPadOS build of that SDK and an iPadOS
 Vulkan implementation such as MoltenVK. The app reads the extracted
 `game/` and `tu/` folders from its Documents directory.
