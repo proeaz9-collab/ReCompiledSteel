@@ -166,8 +166,14 @@ FetchContent_Declare(smolv
     GIT_REPOSITORY https://github.com/aras-p/smol-v
     GIT_TAG 9dd54c379ac29fa148cb1b829bb939ba7381d8f4
     SOURCE_SUBDIR sources-only)
-FetchContent_MakeAvailable(VulkanHeaders volk zstd smolv)
-target_include_directories(volk PUBLIC "${vulkanheaders_SOURCE_DIR}/include")
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS" AND TARGET Vulkan::Headers)
+    set(VOLK_PULL_IN_VULKAN OFF)
+    FetchContent_MakeAvailable(volk zstd smolv)
+    target_link_libraries(volk PUBLIC Vulkan::Headers)
+else()
+    FetchContent_MakeAvailable(VulkanHeaders volk zstd smolv)
+    target_include_directories(volk PUBLIC "${vulkanheaders_SOURCE_DIR}/include")
+endif()
 if(WIN32)
     target_compile_definitions(volk PUBLIC VK_USE_PLATFORM_WIN32_KHR)
 elseif(ANDROID)
@@ -282,6 +288,21 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     # SDL must supply the UIKit entry point around the SDK's usual main().
     set_property(SOURCE "${REXGLUE_SHARE_DIR}/windowed_app_main_sdl.cpp"
         APPEND PROPERTY COMPILE_OPTIONS -include SDL3/SDL_main.h)
+    set(RS_MOLTENVK_FRAMEWORK "" CACHE PATH "MoltenVK.framework for iPhoneOS arm64")
+    if(NOT EXISTS "${RS_MOLTENVK_FRAMEWORK}/MoltenVK")
+        message(FATAL_ERROR "Set RS_MOLTENVK_FRAMEWORK to the iPhoneOS MoltenVK.framework.")
+    endif()
+    set_target_properties(realsteel PROPERTIES
+        INSTALL_RPATH "@executable_path/Frameworks"
+        BUILD_WITH_INSTALL_RPATH TRUE)
+    add_custom_command(TARGET realsteel POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+            "$<TARGET_BUNDLE_DIR:rex::runtime>"
+            "$<TARGET_BUNDLE_DIR:realsteel>/Frameworks/rexruntime.framework"
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+            "${RS_MOLTENVK_FRAMEWORK}"
+            "$<TARGET_BUNDLE_DIR:realsteel>/Frameworks/MoltenVK.framework"
+        VERBATIM)
 else()
     rexglue_setup_target(realsteel GPU_PLUGINS xenos)
 endif()

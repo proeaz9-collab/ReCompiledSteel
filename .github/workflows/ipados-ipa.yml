@@ -1,0 +1,127 @@
+name: Build iPadOS IPA
+
+on:
+  push:
+    branches: [ipados]
+    paths:
+      - '.github/workflows/ipados-ipa.yml'
+      - 'CMakeLists.txt'
+      - 'ios/**'
+      - 'src/**'
+      - 'thirdparty/*.patch'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ipados-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ipa:
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Prepare the game compiler inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          inputs="$RUNNER_TEMP/realsteel-inputs"
+          mkdir -p "$inputs"
+          gh release download Ppp --repo "$GITHUB_REPOSITORY" --dir "$inputs" \
+            --pattern 'RealSteel.zip' --pattern 'RealSteel_TU3.zip'
+          (
+            cd "$inputs"
+            shasum -a 256 -c <<'HASHES'
+          9e41038af1a3cddbf7dd7a261c7d8d2cdadbbb328c096c773978e0e715c6187d  RealSteel.zip
+          05bdc6c02edc7f3ffc45e96ef078b6bcea5415d9590c22b7729b0109e5ad4be4  RealSteel_TU3.zip
+          HASHES
+          )
+          python3 - "$inputs" <<'PY'
+          import shutil
+          import sys
+          import zipfile
+          from pathlib import Path
+
+          directory = Path(sys.argv[1])
+          for name, output in [("RealSteel.zip", "game.stfs"), ("RealSteel_TU3.zip", "title.stfs")]:
+              with zipfile.ZipFile(directory / name) as archive:
+                  files = [entry for entry in archive.infolist() if not entry.is_dir()]
+                  if len(files) != 1:
+                      raise ValueError(f"{name} must contain one Xbox 360 package")
+                  with archive.open(files[0]) as source, (directory / output).open("wb") as destination:
+                      shutil.copyfileobj(source, destination)
+          PY
+          python3 tools/pac/stfs_extract.py --work work "$inputs/game.stfs" "$inputs/title.stfs"
+
+      - name: Build the native Mac compilers
+        run: |
+          set -euo pipefail
+          sdk="$RUNNER_TEMP/rexglue-sdk"
+          git init -q "$sdk"
+          git -C "$sdk" fetch -q --depth=1 https://github.com/rexglue/rexglue-sdk.git 509ed5bffcffefbdf77ad7132db8dbc2dd570b32
+          git -C "$sdk" checkout -q --detach FETCH_HEAD
+          git -C "$sdk" submodule update --init --recursive --depth=1 --jobs=8
+          cmake -S "$sdk" -B "$RUNNER_TEMP/rexglue-host" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=x86_64 \
+            -DREXGLUE_ENABLE_TRACY=OFF -DREXGLUE_BUILD_TESTS=OFF -DREXGLUE_ENABLE_FIDELITYFX=OFF
+          cmake --build "$RUNNER_TEMP/rexglue-host" --target rexglue --parallel 3
+          test -x "$sdk/out/mac-amd64/rexglue"
+          export CMAKE_BUILD_PARALLEL_LEVEL=3
+          python3 tools/shaders/setup_xenosrecomp.py --compiler "$(xcrun --sdk macosx --find clang++)"
+
+      - name: Fetch the iPadOS MoltenVK framework
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl --fail --location --retry 3 --silent --show-error \
+            https://github.com/KhronosGroup/MoltenVK/releases/download/v1.4.2/MoltenVK-ios.tar \
+            --output MoltenVK-ios.tar
+          shasum -a 256 -c <<'HASHES'
+          b5d947b1660e6e9fed40b9cd2387e160aaab9e80b775c0cef7e14059405178c1  MoltenVK-ios.tar
+          HASHES
+          tar -xf MoltenVK-ios.tar MoltenVK/LICENSE MoltenVK/MoltenVK/dynamic/MoltenVK.xcframework/ios-arm64
+
+      - name: Link the ARM64 iPad app
+        run: |
+          set -euo pipefail
+          sdk="$RUNNER_TEMP/rexglue-sdk"
+          framework="$RUNNER_TEMP/MoltenVK/MoltenVK/dynamic/MoltenVK.xcframework/ios-arm64/MoltenVK.framework"
+          git -C "$sdk" apply "$GITHUB_WORKSPACE/thirdparty/rexglue-ipados.patch"
+          cmake -S . -B "$RUNNER_TEMP/realsteel-ios" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_OSX_SYSROOT=iphoneos -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0 -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO \
+            -DREXGLUE_ENABLE_TRACY=OFF -DREXGLUE_BUILD_TESTS=OFF -DREXGLUE_ENABLE_FIDELITYFX=OFF \
+            -DREXGLUE_RECOMP_DEBUG_INFO=none -DREXSDK_DIR="$sdk" \
+            -DRS_HOST_REXGLUE="$sdk/out/mac-amd64/rexglue" -DRS_MOLTENVK_FRAMEWORK="$framework"
+          cmake --build "$RUNNER_TEMP/realsteel-ios" --target realsteel --parallel 3
+
+      - name: Package the app for sideloading
+        run: |
+          set -euo pipefail
+          app="$RUNNER_TEMP/realsteel-ios/realsteel.app"
+          test -f "$app/Info.plist"
+          for binary in realsteel Frameworks/rexruntime.framework/rexruntime Frameworks/MoltenVK.framework/MoltenVK; do
+            xcrun lipo -verify_arch arm64 "$app/$binary"
+            xcrun vtool -show-build "$app/$binary" | grep -E 'platform IOS$'
+          done
+          mkdir -p "$RUNNER_TEMP/package/Payload"
+          ditto "$app" "$RUNNER_TEMP/package/Payload/ReCompiled Steel.app"
+          cd "$RUNNER_TEMP/package"
+          zip -qry ReCompiledSteel-iPadOS-arm64.ipa Payload
+          unzip -tq ReCompiledSteel-iPadOS-arm64.ipa
+          shasum -a 256 ReCompiledSteel-iPadOS-arm64.ipa > SHA256SUMS
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ReCompiledSteel-iPadOS-arm64
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/package/ReCompiledSteel-iPadOS-arm64.ipa
+            ${{ runner.temp }}/package/SHA256SUMS
+            ${{ runner.temp }}/MoltenVK/LICENSE

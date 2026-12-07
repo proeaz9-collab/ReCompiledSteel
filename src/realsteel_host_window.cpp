@@ -47,7 +47,11 @@ void Attach(rex::ui::Window* window) {
   }
 #if defined(__APPLE__) && TARGET_OS_IOS
   if (!metal_view) {
-    if (SDL_Vulkan_LoadLibrary(nullptr)) {
+    const char* base = SDL_GetBasePath();
+    const auto framework = base ? std::filesystem::path(base) /
+                                     "Frameworks/MoltenVK.framework/MoltenVK"
+                                : std::filesystem::path();
+    if (!framework.empty() && SDL_Vulkan_LoadLibrary(framework.c_str())) {
       metal_view = SDL_Metal_CreateView(sdl_window);
       const void* layer = metal_view ? SDL_Metal_GetLayer(metal_view) : nullptr;
       const auto loader = SDL_Vulkan_GetVkGetInstanceProcAddr();

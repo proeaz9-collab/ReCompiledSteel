@@ -27,7 +27,7 @@ index ff7f132..22c4097 100644
              add_library(rex::vulkan-loader SHARED IMPORTED)
              set_target_properties(rex::vulkan-loader PROPERTIES
 diff --git a/cmake/rexglue_helpers.cmake b/cmake/rexglue_helpers.cmake
-index 41e6dce..25f49fe 100644
+index 41e6dce..6c88533 100644
 --- a/cmake/rexglue_helpers.cmake
 +++ b/cmake/rexglue_helpers.cmake
 @@ -56,7 +56,12 @@ function(rexglue_apply_target_settings target_name)
@@ -44,6 +44,15 @@ index 41e6dce..25f49fe 100644
              target_compile_options(${target_name} PRIVATE -msse4.1)
          endif()
      endif()
+@@ -109,7 +114,7 @@ function(rexglue_configure_target target_name)
+             COMMAND_EXPAND_LISTS
+             VERBATIM
+         )
+-    elseif(APPLE)
++    elseif(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+         # macOS: $<TARGET_RUNTIME_DLLS> does not resolve imported dylibs, so
+         # stage the shared runtime libraries explicitly next to the executable
+         # (paired with the @executable_path rpath above). Everything else the
 @@ -166,7 +171,7 @@ function(rexglue_configure_target target_name)
          unset(_plugin_target)
      endforeach()
@@ -54,10 +63,15 @@ index 41e6dce..25f49fe 100644
      endif()
  endfunction()
 diff --git a/cmake/rexglue_install.cmake b/cmake/rexglue_install.cmake
-index 8a87844..6ca0927 100644
+index 8a87844..3e90cba 100644
 --- a/cmake/rexglue_install.cmake
 +++ b/cmake/rexglue_install.cmake
-@@ -52,11 +52,13 @@ install(TARGETS ${REXGLUE_INSTALL_TARGETS}
+@@ -48,15 +48,18 @@ install(TARGETS ${REXGLUE_INSTALL_TARGETS}
+     EXPORT rexglueTargets
+     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
++    FRAMEWORK DESTINATION ${CMAKE_INSTALL_LIBDIR}
+     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
  )
  
  # A Debug codegen tool runs an order of magnitude slower, so only Release ships.
@@ -76,7 +90,7 @@ index 8a87844..6ca0927 100644
  
  if(REXGLUE_INSTALL_FIDELITYFX_TARGETS)
      install(TARGETS ${REXGLUE_INSTALL_FIDELITYFX_TARGETS}
-@@ -137,7 +139,7 @@ if(REXGLUE_USE_D3D12)
+@@ -137,7 +140,7 @@ if(REXGLUE_USE_D3D12)
      )
  endif()
  
@@ -340,6 +354,58 @@ index b52bf39..6d520f1 100644
    auto full_path = MakeShmName(path);
    shm_unlink(full_path.c_str());
  #endif
+diff --git a/src/system/CMakeLists.txt b/src/system/CMakeLists.txt
+index fc46d86..ae17745 100644
+--- a/src/system/CMakeLists.txt
++++ b/src/system/CMakeLists.txt
+@@ -49,6 +49,13 @@ set(REXSYSTEM_SOURCES
+ )
+ 
+ add_library(rexruntime SHARED ${REXSYSTEM_SOURCES})
++if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
++    set_target_properties(rexruntime PROPERTIES
++        FRAMEWORK TRUE
++        MACOSX_FRAMEWORK_IDENTIFIER "com.recompiledsteel.rexruntime"
++        INSTALL_NAME_DIR "@rpath"
++        BUILD_WITH_INSTALL_NAME_DIR TRUE)
++endif()
+ add_library(rex::runtime ALIAS rexruntime)
+ add_library(rex::system ALIAS rexruntime)
+ add_library(rex::kernel ALIAS rexruntime)
+diff --git a/src/ui/vulkan/vulkan_instance.cpp b/src/ui/vulkan/vulkan_instance.cpp
+index 914b311..19640d7 100644
+--- a/src/ui/vulkan/vulkan_instance.cpp
++++ b/src/ui/vulkan/vulkan_instance.cpp
+@@ -22,8 +22,12 @@
+ #include <rex/ui/vulkan/presenter.h>
+ 
+ #if REX_PLATFORM_MAC
++#if TARGET_OS_IOS
++#include <rex/filesystem.h>
++#else
+ #include "vulkan_moltenvk.h"
+ #endif
++#endif
+ 
+ REXCVAR_DEFINE_BOOL(vulkan_log_debug_messages, true, "UI/Vulkan", "Log Vulkan debug messages");
+ 
+@@ -45,7 +49,15 @@ std::unique_ptr<VulkanInstance> VulkanInstance::Create(const bool with_surface,
+ 
+   bool functions_loaded = true;
+   bool loader_loaded = false;
+-#if REX_PLATFORM_MAC
++#if REX_PLATFORM_MAC && TARGET_OS_IOS
++  const auto framework = rex::filesystem::GetExecutableFolder() /
++                         "Frameworks/MoltenVK.framework/MoltenVK";
++  loader_loaded = vulkan_instance->loader_.Load(framework);
++  if (!loader_loaded) {
++    REXLOG_ERROR("Failed to load the bundled MoltenVK framework: {}", framework.string());
++    return nullptr;
++  }
++#elif REX_PLATFORM_MAC
+   const MacOSVulkanRuntimePaths macos_runtime_paths = DetectMacOSVulkanRuntimePaths();
+   ConfigureMacOSVulkanEnvironment(macos_runtime_paths);
+ 
 diff --git a/thirdparty/CMakeLists.txt b/thirdparty/CMakeLists.txt
 index f527be5..650503e 100644
 --- a/thirdparty/CMakeLists.txt
