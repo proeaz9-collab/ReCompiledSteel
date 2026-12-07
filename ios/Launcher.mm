@@ -57,6 +57,7 @@ UIButton* Button(NSString* title, BOOL prominent) {
  @private
   fs::path ready_root_;
   rs::setup::Scan packages_;
+  UILabel* instructions_;
   UILabel* game_;
   UILabel* update_;
   UILabel* status_;
@@ -87,7 +88,7 @@ UIButton* Button(NSString* title, BOOL prominent) {
   ]];
 
   UILabel* title = Label(@"ReCompiled Steel", UIFontTextStyleLargeTitle, UIColor.labelColor);
-  UILabel* instructions =
+  instructions_ =
       Label(@"Choose your Xbox 360 game and Title Update. Unzip the archives in Files first.",
             UIFontTextStyleBody, UIColor.secondaryLabelColor);
   game_ = Label(nil, UIFontTextStyleHeadline, UIColor.labelColor);
@@ -106,12 +107,12 @@ UIButton* Button(NSString* title, BOOL prominent) {
   [play_ addTarget:self action:@selector(startGame) forControlEvents:UIControlEventTouchUpInside];
 
   UIStackView* stack = [[UIStackView alloc] initWithArrangedSubviews:@[
-    title, instructions, game_, update_, choose_, refresh_, install_, play_, progress_, status_
+    title, instructions_, game_, update_, choose_, refresh_, install_, play_, progress_, status_
   ]];
   stack.axis = UILayoutConstraintAxisVertical;
   stack.spacing = 12;
   stack.translatesAutoresizingMaskIntoConstraints = NO;
-  [stack setCustomSpacing:22 afterView:instructions];
+  [stack setCustomSpacing:22 afterView:instructions_];
   [scroll addSubview:stack];
   UILayoutGuide* content = scroll.contentLayoutGuide;
   UILayoutGuide* frame = scroll.frameLayoutGuide;
@@ -149,6 +150,7 @@ UIButton* Button(NSString* title, BOOL prominent) {
     ready_root_ = installed;
   }
   packages_ = ready_root_.empty() ? rs::setup::ScanFolder(folder) : rs::setup::Scan{};
+  instructions_.hidden = !ready_root_.empty();
   game_.text = !ready_root_.empty() ? @"Game · Installed"
       : packages_.game.empty() ? @"Game · Missing" : @"Game · Ready to install";
   update_.text = !ready_root_.empty() ? @"Title Update · Installed"

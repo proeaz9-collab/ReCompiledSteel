@@ -79,12 +79,21 @@ REXCVAR_DEFINE_BOOL(realsteel_vibration, true, "Real Steel",
                     "Controller vibration");
 REXCVAR_DEFINE_BOOL(realsteel_settings_open, false, "Real Steel",
                     "Open the settings page at start-up (testing)");
+#if defined(__APPLE__) && TARGET_OS_IOS
+REXCVAR_DEFINE_BOOL(realsteel_ipad_defaults_applied, false, "Real Steel",
+                    "Whether the iPad graphics and touch defaults have been applied");
+#endif
 
 namespace realsteel::overlay {
 namespace {
 
 constexpr const char* kSettingsFile = "realsteel_settings.cfg";
 constexpr const char* kLabTab = "Debug";
+#if defined(__APPLE__) && TARGET_OS_IOS
+constexpr bool kIPad = true;
+#else
+constexpr bool kIPad = false;
+#endif
 
 // ---------------------------------------------------------------------------
 // The settings table. One row per setting; the page, the defaults button and
@@ -148,8 +157,9 @@ void SaveSettings();
 const std::vector<Setting>& Settings() {
   static const std::vector<Setting> settings = {
       // ------------------------------------------------------------ Display
-      {"Display", "Fullscreen", "fullscreen", Kind::kToggle, "false",
-       "Borderless fullscreen on the current monitor.", {}, 0, 1,
+      {"Display", kIPad ? "Hide status bar" : "Fullscreen", "fullscreen", Kind::kToggle, "false",
+       kIPad ? "Use the iPadOS window controls to resize the app."
+             : "Borderless fullscreen on the current monitor.", {}, 0, 1,
        &ApplyFullscreen},
       {"Display", "Aspect ratio", "realsteel_native_aspect", Kind::kChoice,
        "auto",
@@ -190,7 +200,7 @@ const std::vector<Setting>& Settings() {
       {"Display", "HDR paper white", "realsteel_native_hdr_paper", Kind::kSlider, "200",
        "How bright ordinary white is, in nits: menus, text and most of the "
        "picture. Raise it if HDR looks dim.", {}, 80.0f, 400.0f},
-      {"Display", "Show frame rate", "realsteel_show_fps", Kind::kToggle, "false",
+      {"Display", "Show frame rate", "realsteel_show_fps", Kind::kToggle, kIPad ? "true" : "false",
        "Frame rate counter in a corner of the screen."},
       {"Display", "Show memory use", "realsteel_show_memory", Kind::kToggle, "false",
        "Memory the game uses, memory still free on the device, and graphics "
@@ -207,7 +217,7 @@ const std::vector<Setting>& Settings() {
 #endif
       // ----------------------------------------------------------- Graphics
       {"Graphics", "Internal resolution", "realsteel_native_resolution",
-       Kind::kChoice, "1280x720",
+       Kind::kChoice, kIPad ? "854x480" : "1280x720",
        "Resolution the game is rendered at before it is scaled to the screen "
        "(the height follows the aspect ratio). 720p is the native resolution "
        "of the Steam Deck and Retroid Pocket Nova panels. Below 720p is for "
@@ -222,7 +232,7 @@ const std::vector<Setting>& Settings() {
         {"2160p / 4K (3x)", "3840x2160"},
         {"2880p (4x)", "5120x2880"}}},
       {"Graphics", "Anti-aliasing", "realsteel_native_aa", Kind::kChoice,
-       "msaa",
+       kIPad ? "off" : "msaa",
        "MSAA is the game's own edge smoothing; FXAA is much cheaper, good on "
        "handhelds. MSAA + FXAA also catches the edges MSAA misses (fences, "
        "cut-out textures); a higher internal resolution smooths edges too.",
@@ -242,7 +252,7 @@ const std::vector<Setting>& Settings() {
       {"Graphics", "Depth of field", "realsteel_native_dof", Kind::kToggle,
        "false", "The game's background blur."},
       // Low-end options (2026-10-15): the defaults are the game as made.
-      {"Graphics", "Crowd", "realsteel_native_crowd", Kind::kToggle, "true",
+      {"Graphics", "Crowd", "realsteel_native_crowd", Kind::kToggle, kIPad ? "false" : "true",
        "The audience in the stands. Off is faster on slow devices."},
       {"Graphics", "Texture quality", "realsteel_native_texture_quality", Kind::kChoice,
        "full",
@@ -271,7 +281,7 @@ const std::vector<Setting>& Settings() {
        "On-screen buttons for touch screens. Automatic shows them only when no "
        "controller is connected. The ... button at the top opens this page.",
        {{"Automatic", "auto"}, {"On", "on"}, {"Off", "off"}}},
-      {"Controls", "Touch controls size", "realsteel_touch_size", Kind::kSlider, "1",
+      {"Controls", "Touch controls size", "realsteel_touch_size", Kind::kSlider, kIPad ? "0.70" : "1",
        "Size of the on-screen buttons and stick. 1 is the original size.", {}, 0.6f, 1.6f},
       {"Controls", "Touch controls opacity", "realsteel_touch_opacity", Kind::kSlider, "1",
        "How visible the on-screen controls are. 1 is the original look.", {}, 0.2f, 1.0f},
@@ -462,6 +472,9 @@ bool SameValue(const std::string& a, const char* b) {
 constexpr const char* kStoredOnly[] = {
     "realsteel_online_xuid",  // this player's online identity, made on first run
     "realsteel_touch_layout",  // where Arrange touch controls moved the controls
+#if defined(__APPLE__) && TARGET_OS_IOS
+    "realsteel_ipad_defaults_applied",
+#endif
 };
 // Read from older settings files only, to carry them over (LoadSavedSettings).
 constexpr const char* kLegacy[] = {
@@ -724,14 +737,22 @@ class SettingsPage : public rex::ui::ImGuiDialog {
 
  protected:
   void OnDraw(ImGuiIO& io) override {
-    const float ui = UiScale(io);
+    const float ui = kIPad
+        ? std::clamp(std::min(io.DisplaySize.x / 880.0f, io.DisplaySize.y / 630.0f), 0.65f, 1.0f)
+        : UiScale(io);
     ImGui::PushFont(g_font, 19.0f * ui);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(22.0f * ui, 18.0f * ui));
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(10.0f * ui, 9.0f * ui));
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(8.0f * ui, 5.0f * ui));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 6.0f * ui);
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 3.0f * ui);
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.05f, 0.06f, 0.08f, 0.94f));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.05f, 0.06f, 0.08f, kIPad ? 0.97f : 0.94f));
+    if (kIPad) {
+      ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.19f, 0.24f, 0.32f, 1.0f));
+      ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.28f, 0.36f, 0.48f, 1.0f));
+      ImGui::PushStyleColor(ImGuiCol_ScrollbarBg, ImVec4(0.09f, 0.11f, 0.15f, 1.0f));
+      ImGui::PushStyleColor(ImGuiCol_ScrollbarGrab, ImVec4(0.39f, 0.47f, 0.58f, 1.0f));
+    }
 
     // Dim the game behind the page.
     ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), io.DisplaySize,
@@ -749,6 +770,10 @@ class SettingsPage : public rex::ui::ImGuiDialog {
     ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f),
                             ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowSize(ImVec2(width, 0.0f), ImGuiCond_Always);
+    if (kIPad) {
+      ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0),
+          ImVec2(width, std::max(1.0f, io.DisplaySize.y - 24.0f * ui)));
+    }
     if (first_frame_) ImGui::SetNextWindowFocus();
     // With the robot lab on (a development switch) the page opens on it.
     if (first_frame_ && REXCVAR_GET(realsteel_robot_lab)) {
@@ -763,8 +788,10 @@ class SettingsPage : public rex::ui::ImGuiDialog {
       ImGui::PushFont(g_font, 26.0f * ui);
       ImGui::TextUnformatted("SETTINGS");
       ImGui::PopFont();
-      ImGui::SameLine();
-      ImGui::TextColored(ImVec4(0.5f, 0.62f, 0.68f, 1.0f), "  ReCompiled Steel %s", realsteel::kVersion);
+      if (!kIPad) {
+        ImGui::SameLine();
+        ImGui::TextColored(ImVec4(0.5f, 0.62f, 0.68f, 1.0f), "  ReCompiled Steel %s", realsteel::kVersion);
+      }
 
       // Tabs: click, or LB / RB on the controller, Q / E on the keyboard.
       const auto& sections = Sections();
@@ -782,11 +809,12 @@ class SettingsPage : public rex::ui::ImGuiDialog {
         }
       }
       ImGui::Dummy(ImVec2(0.0f, 2.0f * ui));
-      const float tab_width =
-          (ImGui::GetContentRegionAvail().x - float(sections.size() - 1) * ImGui::GetStyle().ItemSpacing.x) /
-          float(sections.size());
+      const float available = ImGui::GetContentRegionAvail().x;
+      const int columns = std::clamp(int((available + tab_spacing) /
+          (widest_tab + 24.0f * ui + tab_spacing)), 1, int(sections.size()));
+      const float tab_width = (available - float(columns - 1) * tab_spacing) / float(columns);
       for (int i = 0; i < int(sections.size()); ++i) {
-        if (i != 0) ImGui::SameLine();
+        if (i % columns != 0) ImGui::SameLine();
         const bool current = i == tab_;
         ImGui::PushStyleColor(ImGuiCol_Button,
                               current ? ImVec4(0.16f, 0.45f, 0.62f, 1.0f)
@@ -799,7 +827,8 @@ class SettingsPage : public rex::ui::ImGuiDialog {
       }
       ImGui::Separator();
 
-      const float control_x = 250.0f * ui;
+      const float control_x = kIPad ? std::min(250.0f * ui, available * 0.48f)
+                                   : 250.0f * ui;
       const char* hovered_help = nullptr;
       int rows = 0, most_rows = 0;
       for (const char* name : sections) {
@@ -807,9 +836,13 @@ class SettingsPage : public rex::ui::ImGuiDialog {
         for (const Setting& s : Settings()) n += std::strcmp(s.section, name) == 0;
         most_rows = n > most_rows ? n : most_rows;
       }
-      const int visible_rows = most_rows > 11 ? 11 : most_rows;
-      ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, (realsteel::touch::HasTouch() ? 28.0f : 14.0f) * ui);
-      ImGui::BeginChild("##rows", ImVec2(0.0f, ImGui::GetFrameHeightWithSpacing() * visible_rows + 4.0f * ui),
+      const float row_height = ImGui::GetFrameHeightWithSpacing();
+      const int visible_rows = std::min(11, most_rows);
+      const float rows_height = row_height * visible_rows + 4.0f * ui;
+      const float usable_height = kIPad ? std::min(rows_height, io.DisplaySize.y * 0.50f) : rows_height;
+      const float scrollbar_width = realsteel::touch::HasTouch() ? (kIPad ? 20.0f : 28.0f) : 14.0f;
+      ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, scrollbar_width * ui);
+      ImGui::BeginChild("##rows", ImVec2(0.0f, usable_height),
                         ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
       g_slider_active = false;
       const bool lab_tab = std::strcmp(sections[tab_], kLabTab) == 0;
@@ -823,7 +856,9 @@ class SettingsPage : public rex::ui::ImGuiDialog {
         ImGui::PushID(s.cvar[0] != 0 ? s.cvar : s.label);
         ImGui::AlignTextToFramePadding();
         ImGui::TextUnformatted(s.label);
-        ImGui::SameLine(control_x);
+        if (!kIPad || ImGui::CalcTextSize(s.label).x + 12.0f * ui < control_x) {
+          ImGui::SameLine(control_x);
+        }
         ImGui::SetNextItemWidth(-FLT_MIN);
         if (rows == 1 && focus_first_row_) {
           ImGui::SetKeyboardFocusHere();
@@ -950,7 +985,9 @@ class SettingsPage : public rex::ui::ImGuiDialog {
       } else if (quit_armed_ && !ImGui::IsItemHovered() && !ImGui::IsItemFocused()) {
         quit_armed_ = false;
       }
-      ImGui::TextDisabled("LB / RB or Q / E: tabs      B or Esc: close      F1 or L3 + R3: open / close");
+      if (!kIPad) {
+        ImGui::TextDisabled("LB / RB or Q / E: tabs      B or Esc: close      F1 or L3 + R3: open / close");
+      }
 
       const bool popup_open =
           ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
@@ -961,7 +998,7 @@ class SettingsPage : public rex::ui::ImGuiDialog {
       }
     }
     ImGui::End();
-    ImGui::PopStyleColor();
+    ImGui::PopStyleColor(kIPad ? 5 : 1);
     ImGui::PopStyleVar(5);
     ImGui::PopFont();
     first_frame_ = false;
@@ -1702,6 +1739,31 @@ void LoadSavedSettings() {
                                                          : (fxaa ? "fxaa" : "off"));
     SaveSettings();
   }
+#if defined(__APPLE__) && TARGET_OS_IOS
+  if (!REXCVAR_GET(realsteel_ipad_defaults_applied)) {
+    struct DefaultMigration {
+      const char* name;
+      const char* previous;
+    };
+    constexpr DefaultMigration migration[] = {
+      {"realsteel_native_resolution", "1280x720"},
+      {"realsteel_native_aa", "msaa"},
+      {"realsteel_native_anisotropy", "8"},
+      {"realsteel_native_crowd", "true"},
+      {"realsteel_show_fps", "false"},
+      {"realsteel_touch_size", "1"},
+    };
+    for (const auto& item : migration) {
+      if (rex::cvar::GetFlagSource(item.name) >= rex::cvar::Source::kEnvironment ||
+          !SameValue(rex::cvar::GetFlagByName(item.name), item.previous)) {
+        continue;
+      }
+      rex::cvar::SetFlagByName(item.name, FindSetting(item.name)->default_value);
+    }
+    rex::cvar::SetFlagByName("realsteel_ipad_defaults_applied", "true");
+    SaveSettings();
+  }
+#endif
   // Online identity: random on first run, then kept. (Deriving it from the
   // machine gave every Steam Deck the same one, and players with the same
   // identity cannot play each other.)
