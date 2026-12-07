@@ -285,6 +285,13 @@ if(ANDROID)
     add_dependencies(realsteel rs_adrenotools rs_adrenotools_main_hook)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     rexglue_setup_target(realsteel)
+    # These headers are public in the installed SDK. The source-tree build
+    # keeps both dependencies private to rexruntime, which already links them.
+    if(REXSDK_DIR)
+        target_include_directories(realsteel PRIVATE
+            $<TARGET_PROPERTY:imgui::imgui,INTERFACE_INCLUDE_DIRECTORIES>
+            $<TARGET_PROPERTY:xxHash::xxhash,INTERFACE_INCLUDE_DIRECTORIES>)
+    endif()
     # SDL must supply the UIKit entry point around the SDK's usual main().
     set_property(SOURCE "${REXGLUE_SHARE_DIR}/windowed_app_main_sdl.cpp"
         APPEND PROPERTY COMPILE_OPTIONS -include SDL3/SDL_main.h)
