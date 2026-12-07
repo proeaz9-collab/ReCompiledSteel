@@ -5,6 +5,14 @@
 #include <rex/logging.h>
 #include <rex/ui/window.h>
 
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
+#if defined(__APPLE__) && TARGET_OS_IOS
+#include <SDL3/SDL_metal.h>
+#include <SDL3/SDL_vulkan.h>
+#endif
+
 #ifndef _WIN32
 #include <SDL3/SDL.h>
 
@@ -14,6 +22,12 @@
 #endif
 
 namespace realsteel::host_window {
+
+#if defined(__APPLE__) && TARGET_OS_IOS
+namespace {
+SDL_MetalView metal_view = nullptr;
+}
+#endif
 
 void Attach(rex::ui::Window* window) {
   if (window == nullptr) return;
@@ -31,6 +45,25 @@ void Attach(rex::ui::Window* window) {
     if (windows != nullptr) SDL_free(windows);
     return;
   }
+#if defined(__APPLE__) && TARGET_OS_IOS
+  if (!metal_view) {
+    if (SDL_Vulkan_LoadLibrary(nullptr)) {
+      metal_view = SDL_Metal_CreateView(sdl_window);
+      const void* layer = metal_view ? SDL_Metal_GetLayer(metal_view) : nullptr;
+      const auto loader = SDL_Vulkan_GetVkGetInstanceProcAddr();
+      if (layer && loader) {
+        native_present::SetHostWindowMetal(layer, reinterpret_cast<void*>(loader));
+      } else {
+        REXLOG_ERROR("[host-window] unable to create a Metal view: {}", SDL_GetError());
+        if (metal_view) SDL_Metal_DestroyView(metal_view);
+        metal_view = nullptr;
+        SDL_Vulkan_UnloadLibrary();
+      }
+    } else {
+      REXLOG_ERROR("[host-window] unable to load Vulkan on iPadOS: {}", SDL_GetError());
+    }
+  }
+#else
   const SDL_PropertiesID props = SDL_GetWindowProperties(sdl_window);
 #ifdef __ANDROID__
   {
@@ -90,12 +123,24 @@ void Attach(rex::ui::Window* window) {
   } else {
     native_present::SetHostWindowLinux(x11_display, x11_window, nullptr, nullptr);
   }
+#endif
   SDL_free(windows);
 #endif
 }
 
+void Detach() {
+#if defined(__APPLE__) && TARGET_OS_IOS
+  native_present::StopMetalPresentation();
+  if (metal_view) {
+    SDL_Metal_DestroyView(metal_view);
+    metal_view = nullptr;
+    SDL_Vulkan_UnloadLibrary();
+  }
+#endif
+}
+
 void RemoveStaleGuestMemoryFiles() {
-#if !defined(_WIN32) && !defined(__ANDROID__)  // Android has no /dev/shm
+#if defined(__linux__) && !defined(__ANDROID__)
   std::error_code ec;
   uint32_t files = 0;
   for (const auto& entry : std::filesystem::directory_iterator("/dev/shm", ec)) {

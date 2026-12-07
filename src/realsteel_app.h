@@ -25,6 +25,10 @@
 #include <system_error>
 #include <vector>
 
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
+
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -94,6 +98,11 @@ class RealsteelApp : public rex::ReXApp {
       return root;
     }
     return "/sdcard/RealSteel";
+#elif defined(__APPLE__) && TARGET_OS_IOS
+    if (const char* documents = SDL_GetUserFolder(SDL_FOLDER_DOCUMENTS)) {
+      return documents;
+    }
+    return {};
 #else
     return rex::filesystem::GetExecutableFolder();
 #endif
@@ -123,6 +132,14 @@ class RealsteelApp : public rex::ReXApp {
       std::error_code ec3;
       const auto user = std::filesystem::current_path(ec3) / "user";
       rex::cvar::SetFlagByName("user_data_root", user.string());
+    }
+#elif defined(__APPLE__) && TARGET_OS_IOS
+    const auto root = AppRoot();
+    if (!root.empty()) {
+      std::filesystem::current_path(root, ec);
+      if (rex::cvar::GetFlagSource("user_data_root") < rex::cvar::Source::kEnvironment) {
+        rex::cvar::SetFlagByName("user_data_root", (root / "user").string());
+      }
     }
 #else
     std::filesystem::current_path(AppRoot(), ec);
@@ -171,7 +188,10 @@ class RealsteelApp : public rex::ReXApp {
   // std::unique_ptr<rex::ui::ImGuiDialog> CreateAchievementsOverlay() override;
   // std::unique_ptr<rex::ui::AchievementNotificationDialog>
   // CreateAchievementNotificationDialog() override;
-  void OnShutdown() override { realsteel::overlay::Shutdown(); }
+  void OnShutdown() override {
+    realsteel::host_window::Detach();
+    realsteel::overlay::Shutdown();
+  }
   // Robots dropped into mods/ are written into the user's content folder and
   // a patched title update before the runtime mounts anything.
   std::optional<rex::PathConfig> OnFinalizePaths(const rex::PathConfig& defaults,
@@ -183,7 +203,7 @@ class RealsteelApp : public rex::ReXApp {
     // point elsewhere.
     const std::filesystem::path exe = AppRoot();
     std::error_code ec;
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || (defined(__APPLE__) && TARGET_OS_IOS)
     if (paths.user_data_root.empty()) paths.user_data_root = exe / "user";
     std::filesystem::create_directories(paths.user_data_root, ec);
 #endif
@@ -214,6 +234,9 @@ class RealsteelApp : public rex::ReXApp {
 #elif defined(__ANDROID__)
       const char* how = "Press \"Install game files\" in the launcher and pick the folder with "
                         "your Xbox 360 files: it installs the game, its title update and your add-ons.";
+#elif defined(__APPLE__) && TARGET_OS_IOS
+      const char* how = "Use Files to copy the extracted game and tu folders into "
+                        "ReCompiled Steel on this iPad.";
 #else
       const char* how = "Run realsteel-setup in this folder and point it at your Xbox 360 "
                         "files: it installs the game, its title update and your add-ons.";

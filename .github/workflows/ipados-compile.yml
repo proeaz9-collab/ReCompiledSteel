@@ -1,0 +1,39 @@
+name: iPadOS compiler check
+
+on:
+  push:
+    branches: [ipados]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  arm64:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch the headers used by the renderer and window code
+        run: |
+          set -euo pipefail
+          sdk="$RUNNER_TEMP/rexglue-sdk"
+          git init -q "$sdk"
+          git -C "$sdk" fetch -q --depth=1 https://github.com/rexglue/rexglue-sdk.git 509ed5bffcffefbdf77ad7132db8dbc2dd570b32
+          git -C "$sdk" checkout -q --detach FETCH_HEAD
+          git -C "$sdk" submodule update --init --depth=1 --jobs=4 \
+            thirdparty/sdl3 thirdparty/fmt thirdparty/spdlog thirdparty/xxHash \
+            thirdparty/simde thirdparty/imgui
+          git clone -q --depth=1 --branch v1.3.296 https://github.com/KhronosGroup/Vulkan-Headers.git "$RUNNER_TEMP/Vulkan-Headers"
+          git clone -q --depth=1 --branch 1.3.295 https://github.com/zeux/volk.git "$RUNNER_TEMP/volk"
+      - name: Compile the Metal window and Vulkan renderer for an iPad
+        run: |
+          set -euo pipefail
+          sdk="$RUNNER_TEMP/rexglue-sdk"
+          xcrun --sdk iphoneos clang++ -target arm64-apple-ios17.0 \
+            -isysroot "$(xcrun --sdk iphoneos --show-sdk-path)" -std=c++23 -fsyntax-only \
+            -Itools/replayer -I"$sdk/include" -I"$sdk/thirdparty/sdl3/include" \
+            -I"$sdk/thirdparty/fmt/include" -I"$sdk/thirdparty/spdlog/include" \
+            -I"$sdk/thirdparty/xxHash" -I"$sdk/thirdparty/simde" -I"$sdk/thirdparty/imgui" \
+            -I"$RUNNER_TEMP/Vulkan-Headers/include" -I"$RUNNER_TEMP/volk" \
+            src/realsteel_host_window.cpp src/realsteel_native_present.cpp tools/replayer/vk_backend.cpp

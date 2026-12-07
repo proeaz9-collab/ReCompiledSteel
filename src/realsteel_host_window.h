@@ -15,6 +15,7 @@ namespace realsteel::host_window {
 
 // UI thread, once the window is open.
 void Attach(rex::ui::Window* window);
+void Detach();
 
 // Linux: the runtime backs guest memory with /dev/shm/xenia_memory_* and its
 // hard exit never unlinks it, so every run left its whole memory image in

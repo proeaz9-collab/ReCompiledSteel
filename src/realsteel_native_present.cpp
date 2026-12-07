@@ -14,6 +14,10 @@
 #endif
 #include <SDL3/SDL.h>  // message boxes (Linux, Android), PNG files (texture packs)
 
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
+
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -372,6 +376,10 @@ std::atomic<unsigned long> g_host_x11_window{0};
 std::atomic<void*> g_host_wl_display{nullptr};
 std::atomic<void*> g_host_wl_surface{nullptr};
 std::atomic<void*> g_host_android_window{nullptr};
+#if defined(__APPLE__) && TARGET_OS_IOS
+std::atomic<const void*> g_host_metal_layer{nullptr};
+std::thread g_metal_worker;
+#endif
 // Android suspend / resume (2026-10-12: the picture stayed black after the
 // app came back - the old surface was gone). See AndroidWindowReady.
 std::atomic<bool> g_android_background{false};
@@ -448,6 +456,14 @@ void WorkerMain() {
   options.wayland_display = g_host_wl_display.load();
   options.wayland_surface = g_host_wl_surface.load();
   options.android_window = g_host_android_window.load();
+#if defined(__APPLE__) && TARGET_OS_IOS
+  options.metal_layer = g_host_metal_layer.load();
+  if (!options.metal_layer) {
+    REXLOG_ERROR("[native-present] iPadOS requires a Metal view");
+    g_failed.store(true);
+    return;
+  }
+#endif
   options.window_size = &HostWindowSize;
   if (options.HasHostWindow()) {
     REXLOG_INFO("[native-present] presenting into the game window");
@@ -532,7 +548,8 @@ void WorkerMain() {
     {
       std::unique_lock<std::mutex> lock(g_handoff_mutex);
       g_handoff_cv.wait_for(lock, std::chrono::milliseconds(50),
-                            [&] { return g_pending_seq != last_seq; });
+                            [&] { return g_pending_seq != last_seq || g_failed.load(); });
+      if (g_failed.load()) break;
       if (g_pending_seq == last_seq) {
         // Nothing new: keep the window responsive (message pump lives in
         // Render, so re-render the last frame — cheap enough at menu rates).
@@ -830,6 +847,27 @@ bool Enabled() { return REXCVAR_GET(realsteel_native_present) && !g_failed.load(
 
 void SetHostWindow(void* native_handle) { g_host_window.store(native_handle); }
 
+#if defined(__APPLE__) && TARGET_OS_IOS
+void SetHostWindowMetal(const void* layer, void* get_instance_proc_addr) {
+  rs::vk::SetVulkanLoader(get_instance_proc_addr);
+  g_host_metal_layer.store(layer);
+}
+
+void StopMetalPresentation() {
+  std::thread worker;
+  {
+    std::lock_guard<std::mutex> lock(g_handoff_mutex);
+    g_failed.store(true);
+    worker = std::move(g_metal_worker);
+  }
+  g_handoff_cv.notify_all();
+  g_consumed_cv.notify_all();
+  if (worker.joinable()) worker.join();
+  g_host_metal_layer.store(nullptr);
+  rs::vk::SetVulkanLoader(nullptr);
+}
+#endif
+
 void BandRect(float win_w, float win_h, float rect[4]) {
   // As the present pass places the picture (centred at its shape unless
   // stretched), then the 16:9 band in it that menus keep (Layout2D).
@@ -944,11 +982,16 @@ void OnFrameData(uint8_t* base, rs::capture::FrameData& frame) {
 
 namespace {
 void Publish(uint8_t* base, Handoff& bytes) {
+  std::unique_lock<std::mutex> lock(g_handoff_mutex);
+  if (g_failed.load()) return;
   if (!g_worker_started.exchange(true)) {
     g_base = base;
+#if defined(__APPLE__) && TARGET_OS_IOS
+    g_metal_worker = std::thread(WorkerMain);
+#else
     std::thread(WorkerMain).detach();
+#endif
   }
-  std::unique_lock<std::mutex> lock(g_handoff_mutex);
   // Every frame must reach the renderer (2026-09-15: a screen can render
   // something once and keep it alive through front-buffer feedback — the
   // versus screen's robot — so a skipped frame is lost for good). If the
@@ -962,6 +1005,7 @@ void Publish(uint8_t* base, Handoff& bytes) {
     g_consumed_cv.wait_for(lock, std::chrono::milliseconds(200),
                            [] { return g_pending.empty() || g_failed.load(); });
   }
+  if (g_failed.load()) return;
   if (!g_pending.empty()) ++g_dropped;  // replaced unseen
   // Swap, not copy: a fight frame is 5-8 MB. The caller gets the buffer the
   // worker finished with back (capacity kept on both sides).
