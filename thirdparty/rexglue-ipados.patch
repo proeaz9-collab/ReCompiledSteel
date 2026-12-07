@@ -457,7 +457,7 @@ index 914b311..19640d7 100644
    ConfigureMacOSVulkanEnvironment(macos_runtime_paths);
  
 diff --git a/thirdparty/CMakeLists.txt b/thirdparty/CMakeLists.txt
-index f527be5..650503e 100644
+index f527be5..3fa8255 100644
 --- a/thirdparty/CMakeLists.txt
 +++ b/thirdparty/CMakeLists.txt
 @@ -49,7 +49,7 @@ if(REXGLUE_USE_VULKAN)
@@ -478,3 +478,21 @@ index f527be5..650503e 100644
          # Build the loader and MoltenVK revisions shipped by the pinned SDK.
          # They remain runtime-loaded; no Vulkan implementation is linked into
          # rexglue itself.
+@@ -303,6 +303,17 @@ if(UNIX AND NOT APPLE)
+ endif()
+ 
+ add_subdirectory(sdl3)
++if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
++    # SDL also sets -x objective-c on these files. Match CMake's language to
++    # that flag so Objective-C++ options cannot reach UIKit's .m sources.
++    get_property(sdl_sources TARGET SDL3-collector PROPERTY INTERFACE_SOURCES)
++    foreach(source IN LISTS sdl_sources)
++        if(source MATCHES "\\.m$")
++            set_property(SOURCE "${source}" DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/sdl3"
++                         PROPERTY LANGUAGE OBJC)
++        endif()
++    endforeach()
++endif()
+ 
+ #=============================================================================
+ # DXC API headers (vendored from DirectXShaderCompiler, runtime-loaded)

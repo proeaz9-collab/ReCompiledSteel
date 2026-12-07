@@ -9,6 +9,9 @@
 
 cmake_minimum_required(VERSION 3.25)
 project(realsteel LANGUAGES C CXX)
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    enable_language(OBJC OBJCXX)
+endif()
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -268,7 +271,6 @@ elseif(ANDROID)
     add_library(realsteel SHARED ${REALSTEEL_SOURCES})
     set_target_properties(realsteel PROPERTIES OUTPUT_NAME main)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS")
-    enable_language(OBJCXX)
     add_executable(realsteel MACOSX_BUNDLE ${REALSTEEL_SOURCES})
     target_sources(realsteel PRIVATE ios/Launcher.mm tools/setup/install.cpp tools/setup/stfs.cpp)
     set_source_files_properties(ios/Launcher.mm PROPERTIES COMPILE_OPTIONS -fobjc-arc)
