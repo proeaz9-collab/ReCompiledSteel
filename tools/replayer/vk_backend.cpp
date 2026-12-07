@@ -470,6 +470,7 @@ class Backend {
   bool have_hdr_metadata_ = false;    // VK_EXT_hdr_metadata
   VkExtent2D sc_extent_ = {0, 0};
   VkExtent2D sc_host_extent_ = {0, 0};  // host size at the last Metal swapchain creation
+  std::vector<VkSemaphore> sc_render_done_;
   VkSemaphore acquire_sem_ = VK_NULL_HANDLE;
   VkSemaphore render_sem_ = VK_NULL_HANDLE;
   bool swapchain_dirty_ = false;
@@ -4605,10 +4606,13 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
   // Window presentation: blit the presented surface (already in
   // TRANSFER_SRC after the readback copy) into the acquired swapchain image.
   uint32_t present_index = UINT32_MAX;
+  uint64_t acquire_ns = 0;
   if (options_.window && swapchain_ != VK_NULL_HANDLE) {
+    const auto acquire_start = std::chrono::steady_clock::now();
     const VkResult acq = vkAcquireNextImageKHR(device_, swapchain_, UINT64_MAX,
                                                acquire_sem_, VK_NULL_HANDLE,
                                                &present_index);
+    acquire_ns = uint64_t((std::chrono::steady_clock::now() - acquire_start).count());
     if (acq == VK_ERROR_SURFACE_LOST_KHR) surface_lost_ = true;
     if (acq == VK_ERROR_OUT_OF_DATE_KHR || (acq == VK_SUBOPTIMAL_KHR && kRebuildOnSuboptimal)) {
       swapchain_dirty_ = true;
@@ -4746,12 +4750,14 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
   submit.commandBufferCount = 1;
   submit.pCommandBuffers = &cmd_;
   const VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+  VkSemaphore render_done = render_sem_;
   if (present_index != UINT32_MAX) {
+    if (!sc_render_done_.empty()) render_done = sc_render_done_[present_index];
     submit.waitSemaphoreCount = 1;
     submit.pWaitSemaphores = &acquire_sem_;
     submit.pWaitDstStageMask = &wait_stage;
     submit.signalSemaphoreCount = 1;
-    submit.pSignalSemaphores = &render_sem_;
+    submit.pSignalSemaphores = &render_done;
   }
   // Record is done; now the previous frame must be (one frame in flight at a
   // time: frames share render targets and persistent images, and the GPU
@@ -4766,7 +4772,7 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
   if (present_index != UINT32_MAX) {
     VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
     pi.waitSemaphoreCount = 1;
-    pi.pWaitSemaphores = &render_sem_;
+    pi.pWaitSemaphores = &render_done;
     pi.swapchainCount = 1;
     pi.pSwapchains = &swapchain_;
     pi.pImageIndices = &present_index;
@@ -4780,8 +4786,9 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
   if (want_rgba || options_.trace) WaitFlight();
   {
     const auto t_done = std::chrono::steady_clock::now();
-    static uint64_t rec_ns = 0, wait_ns = 0, tail_ns = 0, n = 0;
+    static uint64_t rec_ns = 0, acquire_total_ns = 0, wait_ns = 0, tail_ns = 0, n = 0;
     rec_ns += uint64_t((t_submit - t_frame0).count());
+    acquire_total_ns += acquire_ns;
     wait_ns += uint64_t((t_waited - t_submit).count());
     tail_ns += uint64_t((t_done - t_waited).count());
     // New pipelines reach the cache file once a burst of them is over (a
@@ -4802,14 +4809,16 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
       std::fflush(stdout);
     }
     if (++n % 120 == 0) {
-      std::printf("[vk] timing (120 frames): record %.1f ms (%.1f ms of it stalled on the GPU, "
-                  "%.1f stalls), wait for previous frame %.1f ms, submit+present %.1f ms, "
+      std::printf("[vk] timing (120 frames): record and acquire %.1f ms "
+                  "(acquire %.1f ms, GPU stalls %.1f ms, %.1f stalls), "
+                  "wait for previous frame %.1f ms, submit+present %.1f ms, "
                   "upload buffer peak %.1f MB (since start %.1f MB)\n",
-                  rec_ns / 120.0e6, stall_ns_ / 120.0e6, stall_count_ / 120.0, wait_ns / 120.0e6,
+                  rec_ns / 120.0e6, acquire_total_ns / 120.0e6, stall_ns_ / 120.0e6,
+                  stall_count_ / 120.0, wait_ns / 120.0e6,
                   tail_ns / 120.0e6, double(arena_peak_) / 1048576.0,
                   double(arena_peak_ever_) / 1048576.0);
       arena_peak_ = 0;
-      rec_ns = wait_ns = tail_ns = 0;
+      rec_ns = acquire_total_ns = wait_ns = tail_ns = 0;
       stall_ns_ = stall_count_ = 0;
     }
   }
@@ -5357,7 +5366,9 @@ bool Backend::CreateSwapchain() {
   }
   VkSwapchainCreateInfoKHR sci{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
   sci.surface = surface_;
-  sci.minImageCount = std::max(2u, caps.minImageCount);
+  // MoltenVK uses this count for CAMetalLayer's drawable pool. With three,
+  // the next frame can acquire a drawable while the compositor owns one.
+  sci.minImageCount = std::max(options_.metal_layer ? 3u : 2u, caps.minImageCount);
   if (caps.maxImageCount != 0) sci.minImageCount = std::min(sci.minImageCount, caps.maxImageCount);
   sci.imageFormat = sc_format_;
   sci.imageColorSpace = cs;
@@ -5425,7 +5436,11 @@ bool Backend::CreateSwapchain() {
   std::printf("[vk] present mode %d (vsync %s)\n", int(sci.presentMode),
               options_.vsync ? "on" : "off");
   sci.clipped = VK_TRUE;
-  VK_CHECK(vkCreateSwapchainKHR(device_, &sci, nullptr, &swapchain_));
+  const VkResult created = vkCreateSwapchainKHR(device_, &sci, nullptr, &swapchain_);
+  if (created != VK_SUCCESS) {
+    std::printf("[vk] swapchain creation failed: %d\n", int(created));
+    return false;
+  }
   if (hdr_mode_ != 0 && have_hdr_metadata_ && vkSetHdrMetadataEXT != nullptr) {
     // Tells the display / compositor what to expect (BT.2020 primaries,
     // D65, our peak), so its own tone mapping leaves the range alone.
@@ -5444,6 +5459,19 @@ bool Backend::CreateSwapchain() {
   vkGetSwapchainImagesKHR(device_, swapchain_, &n, nullptr);
   sc_images_.resize(n);
   vkGetSwapchainImagesKHR(device_, swapchain_, &n, sc_images_.data());
+  if (options_.metal_layer) {
+    // Reacquiring this image guarantees that presentation finished waiting on
+    // its semaphore. The frame-slot fence alone gives no such guarantee.
+    sc_render_done_.resize(n, VK_NULL_HANDLE);
+    const VkSemaphoreCreateInfo semaphore_info{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+    for (VkSemaphore& semaphore : sc_render_done_) {
+      if (vkCreateSemaphore(device_, &semaphore_info, nullptr, &semaphore) != VK_SUCCESS) {
+        std::printf("[vk] could not allocate a Metal presentation semaphore\n");
+        DestroySwapchain();
+        return false;
+      }
+    }
+  }
   sc_views_.resize(n);
   for (uint32_t i = 0; i < n; ++i) {
     VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
@@ -6242,6 +6270,10 @@ void Backend::DrawOverlay() {
 }
 
 void Backend::DestroySwapchain() {
+  for (VkSemaphore semaphore : sc_render_done_) {
+    if (semaphore != VK_NULL_HANDLE) vkDestroySemaphore(device_, semaphore, nullptr);
+  }
+  sc_render_done_.clear();
   for (VkImageView v : sc_views_) {
     if (v) vkDestroyImageView(device_, v, nullptr);
   }
