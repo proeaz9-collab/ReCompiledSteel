@@ -268,9 +268,14 @@ elseif(ANDROID)
     add_library(realsteel SHARED ${REALSTEEL_SOURCES})
     set_target_properties(realsteel PROPERTIES OUTPUT_NAME main)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    enable_language(OBJCXX)
     add_executable(realsteel MACOSX_BUNDLE ${REALSTEEL_SOURCES})
-    target_sources(realsteel PRIVATE tools/setup/install.cpp tools/setup/stfs.cpp)
+    target_sources(realsteel PRIVATE ios/Launcher.mm tools/setup/install.cpp tools/setup/stfs.cpp)
+    set_source_files_properties(ios/Launcher.mm PROPERTIES COMPILE_OPTIONS -fobjc-arc)
+    target_link_libraries(realsteel PRIVATE "-framework UIKit" "-framework UniformTypeIdentifiers")
     set_target_properties(realsteel PROPERTIES
+        OBJCXX_STANDARD 23
+        OBJCXX_STANDARD_REQUIRED TRUE
         MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/ios/Info.plist.in"
         MACOSX_BUNDLE_GUI_IDENTIFIER "com.recompiledsteel.ipados"
         MACOSX_BUNDLE_BUNDLE_NAME "ReCompiled Steel"

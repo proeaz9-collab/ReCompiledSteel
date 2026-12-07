@@ -66,6 +66,9 @@ jobs:
           git -C "$sdk" fetch -q --depth=1 https://github.com/rexglue/rexglue-sdk.git 509ed5bffcffefbdf77ad7132db8dbc2dd570b32
           git -C "$sdk" checkout -q --detach FETCH_HEAD
           git -C "$sdk" submodule update --init --recursive --depth=1 --jobs=8
+          xcrun --sdk iphoneos clang++ -target arm64-apple-ios17.0 \
+            -isysroot "$(xcrun --sdk iphoneos --show-sdk-path)" -std=c++23 \
+            -fobjc-arc -fsyntax-only -I. -I"$sdk/thirdparty/sdl3/include" ios/Launcher.mm
           cmake -S "$sdk" -B "$RUNNER_TEMP/rexglue-host" -G Ninja \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=x86_64 \
             -DREXGLUE_ENABLE_TRACY=OFF -DREXGLUE_BUILD_TESTS=OFF -DREXGLUE_ENABLE_FIDELITYFX=OFF

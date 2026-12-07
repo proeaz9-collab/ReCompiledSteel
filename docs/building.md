@@ -22,10 +22,10 @@ Apply `thirdparty/rexglue-ipados.patch` to ReXGlue commit `509ed5b`.
 Set `RS_HOST_REXGLUE` to the native Mac code generator when configuring the app.
 The full app bundle requires an iPadOS build of that SDK and an iPadOS
 Vulkan implementation such as MoltenVK. The app reads the extracted
-`game/` and `tu/` folders from Documents. To install from an iPad, unzip
-the game and Title Update archives in **Files → On My iPad → ReCompiled
-Steel → Import**, then reopen the app. The app installs the Xbox 360
-packages into `Installed/` and writes startup logs to `logs/` in Documents.
+`game/` and `tu/` folders from Documents. To install from an iPad, unzip the
+game and Title Update archives in Files and select their Xbox 360 packages
+with **Choose files** on the launch screen. **Install game** copies them
+into `Installed/`. **Play** starts the game. Startup logs go to `logs/` in Documents.
 
 **Windows**
 
