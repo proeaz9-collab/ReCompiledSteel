@@ -47,7 +47,7 @@ jobs:
             -I"$RUNNER_TEMP/Vulkan-Headers/include" -I"$RUNNER_TEMP/volk" \
             src/realsteel_host_window.cpp src/realsteel_native_present.cpp \
             src/realsteel_overlay.cpp src/realsteel_touch.cpp tools/replayer/vk_backend.cpp
-      - name: Assemble the ReXGlue iPadOS fiber switch
+      - name: Compile the ReXGlue iPadOS adapters
         run: |
           set -euo pipefail
           sdk="$RUNNER_TEMP/rexglue-sdk"
@@ -55,6 +55,10 @@ jobs:
           xcrun --sdk iphoneos clang++ -target arm64-apple-ios17.0 \
             -isysroot "$(xcrun --sdk iphoneos --show-sdk-path)" -std=c++23 \
             -I"$sdk/include" -c "$sdk/src/core/fiber_posix.cpp" -o "$RUNNER_TEMP/fiber_posix.o"
+          xcrun --sdk iphoneos clang++ -target arm64-apple-ios17.0 \
+            -isysroot "$(xcrun --sdk iphoneos --show-sdk-path)" -std=c++23 -fsyntax-only \
+            -I"$sdk/include" -I"$sdk/thirdparty/fmt/include" -I"$sdk/thirdparty/spdlog/include" \
+            -I"$sdk/thirdparty/simde" "$sdk/src/core/memory_posix.cpp"
       - name: Build the ReXGlue iPadOS runtime
         if: github.event_name == 'push' || inputs.build_sdk
         run: |

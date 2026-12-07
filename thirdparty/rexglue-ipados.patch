@@ -133,3 +133,123 @@ index 4fe1ca6..0ae36a5 100644
  }
  
  void Fiber::Destroy() {
+diff --git a/src/core/memory_posix.cpp b/src/core/memory_posix.cpp
+index b52bf39..6d520f1 100644
+--- a/src/core/memory_posix.cpp
++++ b/src/core/memory_posix.cpp
+@@ -12,16 +12,22 @@
+ #include <cerrno>
+ #include <cstddef>
+ #include <cstdio>
++#include <cstdlib>
+ #include <cstring>
+ #include <fstream>
+ #include <functional>
+ #include <string>
+ 
+ #include <fcntl.h>
++#include <rex/platform.h>
+ 
+ #if REX_PLATFORM_MAC
+ #include <mach/mach.h>
++#if TARGET_OS_IOS
++#include <mach/vm_map.h>
++#else
+ #include <mach/mach_vm.h>
++#endif
+ #include <mach/vm_region.h>
+ #endif  // REX_PLATFORM_MAC
+ 
+@@ -32,7 +38,6 @@
+ #include <rex/logging.h>
+ #include <rex/math.h>
+ #include <rex/memory/utils.h>
+-#include <rex/platform.h>
+ #include <rex/string.h>
+ 
+ // macOS off_t is 64-bit with no *64 large-file variants; Linux keeps the
+@@ -60,6 +65,7 @@
+ namespace rex {
+ namespace memory {
+ 
++#if !REX_PLATFORM_ANDROID && !(defined(__APPLE__) && TARGET_OS_IOS)
+ // Convert a filesystem path to a valid shm_open name (must start with /, no other slashes).
+ // macOS enforces a 31-character total limit, so long names are folded from the full path rather
+ // than only the filename. This keeps equal filenames in different directories distinct.
+@@ -83,6 +89,7 @@ static std::string MakeShmName(const std::filesystem::path& path) {
+ #endif
+   return name;
+ }
++#endif
+ 
+ #if REX_PLATFORM_ANDROID
+ // May be null if no dynamically loaded functions are required.
+@@ -375,24 +382,32 @@ bool Protect(void* base_address, size_t length, PageAccess access, PageAccess* o
+ 
+ bool QueryProtect(void* base_address, size_t& length, PageAccess& access_out) {
+ #if REX_PLATFORM_MAC
+-  mach_vm_address_t address = reinterpret_cast<mach_vm_address_t>(base_address);
+-  mach_vm_size_t region_size = 0;
++#if TARGET_OS_IOS
++  using Address = vm_address_t;
++  using Size = vm_size_t;
++  const auto query_region = vm_region_64;
++#else
++  using Address = mach_vm_address_t;
++  using Size = mach_vm_size_t;
++  const auto query_region = mach_vm_region;
++#endif
++  Address address = reinterpret_cast<Address>(base_address);
++  Size region_size = 0;
+   vm_region_basic_info_data_64_t info;
+   mach_msg_type_number_t info_count = VM_REGION_BASIC_INFO_COUNT_64;
+   mach_port_t object_name;
+ 
+   kern_return_t kr =
+-      mach_vm_region(mach_task_self(), &address, &region_size, VM_REGION_BASIC_INFO_64,
++      query_region(mach_task_self(), &address, &region_size, VM_REGION_BASIC_INFO_64,
+                      reinterpret_cast<vm_region_info_t>(&info), &info_count, &object_name);
+   if (kr != KERN_SUCCESS) {
+     return false;
+   }
+-  if (address > reinterpret_cast<mach_vm_address_t>(base_address)) {
++  if (address > reinterpret_cast<Address>(base_address)) {
+     return false;
+   }
+ 
+-  length = static_cast<size_t>((address + region_size) -
+-                               reinterpret_cast<mach_vm_address_t>(base_address));
++  length = static_cast<size_t>((address + region_size) - reinterpret_cast<Address>(base_address));
+ 
+   if ((info.protection & (VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE)) ==
+       (VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE)) {
+@@ -454,6 +469,20 @@ FileMappingHandle CreateFileMappingHandle(const std::filesystem::path& path, siz
+     return kFileMappingHandleInvalid;
+   }
+   return static_cast<FileMappingHandle>(ashmem_fd);
++#elif defined(__APPLE__) && TARGET_OS_IOS
++  // Use a sandbox-local backing file for the aliased guest mappings. Unlink
++  // it up front so a crash cannot leave a large guest memory file behind.
++  std::error_code error;
++  const auto temp = std::filesystem::temp_directory_path(error);
++  if (error) return kFileMappingHandleInvalid;
++  auto backing = (temp / "rex-guest-memory.XXXXXX").string();
++  int fd = mkstemp(backing.data());
++  if (fd < 0) return kFileMappingHandleInvalid;
++  if (unlink(backing.c_str()) != 0 || ftruncate(fd, static_cast<off_t>(length)) != 0) {
++    close(fd);
++    return kFileMappingHandleInvalid;
++  }
++  return static_cast<FileMappingHandle>(fd);
+ #else
+   int oflag;
+   switch (access) {
+@@ -489,7 +518,7 @@ FileMappingHandle CreateFileMappingHandle(const std::filesystem::path& path, siz
+ 
+ void CloseFileMappingHandle(FileMappingHandle handle, const std::filesystem::path& path) {
+   close(static_cast<int>(handle));
+-#if !REX_PLATFORM_ANDROID
++#if !REX_PLATFORM_ANDROID && !(defined(__APPLE__) && TARGET_OS_IOS)
+   auto full_path = MakeShmName(path);
+   shm_unlink(full_path.c_str());
+ #endif
