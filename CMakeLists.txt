@@ -252,6 +252,13 @@ elseif(ANDROID)
     # (android/, see android/README.md).
     add_library(realsteel SHARED ${REALSTEEL_SOURCES})
     set_target_properties(realsteel PROPERTIES OUTPUT_NAME main)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    add_executable(realsteel MACOSX_BUNDLE ${REALSTEEL_SOURCES})
+    set_target_properties(realsteel PROPERTIES
+        MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/ios/Info.plist.in"
+        MACOSX_BUNDLE_GUI_IDENTIFIER "com.recompiledsteel.ipados"
+        MACOSX_BUNDLE_BUNDLE_NAME "ReCompiled Steel"
+        XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "2")
 else()
     add_executable(realsteel ${REALSTEEL_SOURCES})
 endif()
@@ -261,6 +268,11 @@ if(ANDROID)
     rexglue_setup_target(realsteel)
     target_link_libraries(realsteel PRIVATE android log)
     add_dependencies(realsteel rs_adrenotools rs_adrenotools_main_hook)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    rexglue_setup_target(realsteel)
+    # SDL must supply the UIKit entry point around the SDK's usual main().
+    set_property(SOURCE "${REXGLUE_SHARE_DIR}/windowed_app_main_sdl.cpp"
+        APPEND PROPERTY COMPILE_OPTIONS -include SDL3/SDL_main.h)
 else()
     rexglue_setup_target(realsteel GPU_PLUGINS xenos)
 endif()
@@ -293,6 +305,6 @@ endif()
 # ---------------------------------------------------------------------------
 # The setup program players run to copy their game files in (tools/setup)
 # ---------------------------------------------------------------------------
-if(NOT ANDROID)
+if(NOT ANDROID AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
     add_subdirectory(tools/setup)
 endif()

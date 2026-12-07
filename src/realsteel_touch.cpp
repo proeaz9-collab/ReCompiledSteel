@@ -16,7 +16,11 @@
 #include <rex/cvar.h>
 #include <rex/logging.h>
 
-#ifdef __ANDROID__
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
+
+#if defined(__ANDROID__) || (defined(__APPLE__) && TARGET_OS_IOS)
 #define RS_TOUCH_DEFAULT "auto"
 #else
 #define RS_TOUCH_DEFAULT "off"  // desktop: only when switched on

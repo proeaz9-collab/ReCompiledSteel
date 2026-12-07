@@ -1,0 +1,135 @@
+diff --git a/include/rex/thread/fiber.h b/include/rex/thread/fiber.h
+index 352af67..078e5e3 100644
+--- a/include/rex/thread/fiber.h
++++ b/include/rex/thread/fiber.h
+@@ -20,7 +20,9 @@
+ // before including <ucontext.h>.
+ #define _XOPEN_SOURCE 700
+ #endif
++#if !(defined(__APPLE__) && TARGET_OS_IOS && REX_ARCH_ARM64)
+ #include <ucontext.h>
++#endif
+ #include <cstdint>
+ #include <vector>
+ #endif
+@@ -57,7 +59,12 @@ struct Fiber {
+   void* handle_ = nullptr;
+   bool is_thread_fiber_ = false;
+ #elif REX_PLATFORM_LINUX || REX_PLATFORM_MAC
++#if (defined(__APPLE__) && TARGET_OS_IOS && REX_ARCH_ARM64)
++  // x19-x30, sp, d8-d15 (see fiber_posix.cpp).
++  uint64_t context_[22]{};
++#else
+   ucontext_t context_{};
++#endif
+   std::vector<uint8_t> stack_;
+   void (*entry_)(void*) = nullptr;
+   void* arg_ = nullptr;
+diff --git a/src/core/fiber_posix.cpp b/src/core/fiber_posix.cpp
+index 4fe1ca6..0ae36a5 100644
+--- a/src/core/fiber_posix.cpp
++++ b/src/core/fiber_posix.cpp
+@@ -23,16 +23,68 @@
+ 
+ #include <cassert>
+ 
++#if (defined(__APPLE__) && TARGET_OS_IOS && REX_ARCH_ARM64)
++// iPadOS does not provide getcontext/makecontext/swapcontext. A fiber switch only has
++// to preserve what AAPCS64 makes callee-saved: x19-x29, the link register,
++// sp and d8-d15. Fiber::context_ layout: [0..11] x19-x30, [12] sp,
++// [13..20] d8-d15. A new fiber starts in rex_fiber_entry with x19 holding
++// the function to call.
++extern "C" void rex_fiber_swap(uint64_t* save, const uint64_t* load);
++extern "C" void rex_fiber_entry();
++asm(R"(
++  .text
++  .p2align 2
++  .private_extern _rex_fiber_swap
++_rex_fiber_swap:
++  stp x19, x20, [x0, #0]
++  stp x21, x22, [x0, #16]
++  stp x23, x24, [x0, #32]
++  stp x25, x26, [x0, #48]
++  stp x27, x28, [x0, #64]
++  stp x29, x30, [x0, #80]
++  mov x9, sp
++  str x9, [x0, #96]
++  stp d8, d9, [x0, #104]
++  stp d10, d11, [x0, #120]
++  stp d12, d13, [x0, #136]
++  stp d14, d15, [x0, #152]
++  ldp x19, x20, [x1, #0]
++  ldp x21, x22, [x1, #16]
++  ldp x23, x24, [x1, #32]
++  ldp x25, x26, [x1, #48]
++  ldp x27, x28, [x1, #64]
++  ldp x29, x30, [x1, #80]
++  ldr x9, [x1, #96]
++  mov sp, x9
++  ldp d8, d9, [x1, #104]
++  ldp d10, d11, [x1, #120]
++  ldp d12, d13, [x1, #136]
++  ldp d14, d15, [x1, #152]
++  ret
++
++
++  .p2align 2
++  .private_extern _rex_fiber_entry
++_rex_fiber_entry:
++  blr x19
++  brk #0
++
++)");
++#endif
++
+ namespace rex::thread {
+ 
+ thread_local Fiber* Fiber::tls_current_ = nullptr;
+ 
+ Fiber* Fiber::ConvertCurrentThread() {
+   auto* f = new Fiber();
++#if !(defined(__APPLE__) && TARGET_OS_IOS && REX_ARCH_ARM64)
+   if (getcontext(&f->context_) == -1) {
+     delete f;
+     return nullptr;
+   }
++#endif
++  // The Arm64 context is saved by the first switch away from this thread.
+   f->is_thread_fiber_ = true;
+   tls_current_ = f;
+   return f;
+@@ -44,6 +96,14 @@ Fiber* Fiber::Create(size_t stack_size, void (*entry)(void*), void* arg) {
+   f->arg_ = arg;
+   f->stack_.resize(stack_size);
+ 
++#if (defined(__APPLE__) && TARGET_OS_IOS && REX_ARCH_ARM64)
++  const uintptr_t top =
++      (reinterpret_cast<uintptr_t>(f->stack_.data()) + f->stack_.size()) & ~uintptr_t(15);
++  f->context_[0] = reinterpret_cast<uint64_t>(&Fiber::Trampoline);  // x19: called by the entry
++  f->context_[10] = 0;                                                // x29: end of the frame chain
++  f->context_[11] = reinterpret_cast<uint64_t>(&rex_fiber_entry);     // x30
++  f->context_[12] = top;                                              // sp
++#else
+   if (getcontext(&f->context_) == -1) {
+     delete f;
+     return nullptr;
+@@ -53,6 +113,7 @@ Fiber* Fiber::Create(size_t stack_size, void (*entry)(void*), void* arg) {
+   f->context_.uc_link = nullptr;
+   // Trampoline reads entry_/arg_ from tls_current_ — no pointer splitting needed.
+   makecontext(&f->context_, &Fiber::Trampoline, 0);
++#endif
+   return f;
+ }
+ 
+@@ -65,7 +126,11 @@ Fiber* Fiber::Create(size_t stack_size, void (*entry)(void*), void* arg) {
+ void Fiber::SwitchTo(Fiber* target) {
+   Fiber* from = tls_current_;
+   tls_current_ = target;
++#if (defined(__APPLE__) && TARGET_OS_IOS && REX_ARCH_ARM64)
++  rex_fiber_swap(from->context_, target->context_);
++#else
+   swapcontext(&from->context_, &target->context_);
++#endif
+ }
+ 
+ void Fiber::Destroy() {

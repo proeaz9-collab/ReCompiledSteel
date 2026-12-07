@@ -32,6 +32,10 @@
 #include <imgui.h>
 #include <imgui_internal.h>  // ClearActiveID (touch scrolling)
 
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
+
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -259,7 +263,7 @@ const std::vector<Setting>& Settings() {
       {"Controls", "Vibration", "realsteel_vibration", Kind::kToggle, "true",
        "Controller rumble."},
       {"Controls", "Touch controls", "realsteel_touch_controls", Kind::kChoice,
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || (defined(__APPLE__) && TARGET_OS_IOS)
        "auto",
 #else
        "off",

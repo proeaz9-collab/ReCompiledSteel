@@ -14,6 +14,15 @@ Two things are generated and never checked in:
 
 ## 1. Tools
 
+**iPadOS branch**
+
+The GitHub Actions check targets iPadOS 17 and covers the Metal window,
+Vulkan renderer, touch controls and ReXGlue's Arm64 fiber switch.
+Apply `thirdparty/rexglue-ipados.patch` to ReXGlue commit `509ed5b`.
+The full app bundle requires an iPadOS build of that SDK and an iPadOS
+Vulkan implementation such as MoltenVK. The app reads the extracted
+`game/` and `tu/` folders from its Documents directory.
+
 **Windows**
 
 * Visual Studio 2022 Build Tools with the Windows SDK (headers only; the
