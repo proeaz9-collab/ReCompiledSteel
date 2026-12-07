@@ -4,6 +4,11 @@ on:
   push:
     branches: [ipados]
   workflow_dispatch:
+    inputs:
+      build_sdk:
+        description: Build the ReXGlue runtime for iPadOS
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -15,7 +20,7 @@ concurrency:
 jobs:
   arm64:
     runs-on: macos-15
-    timeout-minutes: 15
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
       - name: Fetch the headers used by the renderer and window code
@@ -50,3 +55,15 @@ jobs:
           xcrun --sdk iphoneos clang++ -target arm64-apple-ios17.0 \
             -isysroot "$(xcrun --sdk iphoneos --show-sdk-path)" -std=c++23 \
             -I"$sdk/include" -c "$sdk/src/core/fiber_posix.cpp" -o "$RUNNER_TEMP/fiber_posix.o"
+      - name: Build the ReXGlue iPadOS runtime
+        if: github.event_name == 'push' || inputs.build_sdk
+        run: |
+          set -euo pipefail
+          sdk="$RUNNER_TEMP/rexglue-sdk"
+          git -C "$sdk" submodule update --init --recursive --depth=1 --jobs=8
+          cmake -S "$sdk" -B "$RUNNER_TEMP/rexglue-ios-build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_OSX_SYSROOT=iphoneos -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0 -DREXGLUE_ENABLE_TRACY=OFF \
+            -DREXGLUE_BUILD_TESTS=OFF -DREXGLUE_ENABLE_FIDELITYFX=OFF
+          cmake --build "$RUNNER_TEMP/rexglue-ios-build" --target rexruntime --parallel 3
