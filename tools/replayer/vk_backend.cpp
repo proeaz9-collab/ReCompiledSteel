@@ -850,29 +850,16 @@ class Backend {
   // can filter one (0 = not probed, 1 = yes, 2 = no: staged R32F copy).
   int depth_direct_ = 0;
   std::unordered_map<uint32_t, ResolveDst> resolve_dsts_;
-  // 2026-09-15: the title reuses a resolve address for surfaces of different
-  // sizes across screens (versus screen vs fight). A destination image of a
-  // stale size sampled with the new size showed as a moire of old content
-  // that the glow chain turned into a white-out of the versus screen. A
-  // resized destination is retired here (destroyed at the next frame start,
-  // after the queue went idle) and recreated at the new size, keeping its
-  // heap index.
+  // The title reuses guest addresses with different image sizes and formats.
+  // Keep the old image and descriptor alive for the draws already recorded.
   struct RetiredImage {
     VkImage image;
     VkDeviceMemory memory;
     VkImageView view;
   };
   std::vector<RetiredImage> retired_images_;
-  void RetireResolveDst(ResolveDst& dst) {
-    retired_images_.push_back({dst.image, dst.memory, dst.view});
-    dst.image = VK_NULL_HANDLE;
-    dst.memory = VK_NULL_HANDLE;
-    dst.view = VK_NULL_HANDLE;
-    dst.layout = VK_IMAGE_LAYOUT_UNDEFINED;
-    dst.width = dst.height = 0;
-    dst.format = VK_FORMAT_UNDEFINED;
-    dst.depth_src = nullptr;
-  }
+  ResolveDst* EnsureResolveDst(uint32_t phys, uint32_t width, uint32_t height,
+                               VkFormat format, VkImageAspectFlags aspect);
   void DestroyRetired() {
     for (const RetiredImage& r : retired_images_) {
       if (r.view) vkDestroyImageView(device_, r.view, nullptr);
@@ -886,6 +873,65 @@ class Backend {
   RtEntry* GetRt(uint64_t key, uint32_t need_w = kAttachW,
                  uint32_t need_h = kAttachH);
 };
+
+Backend::ResolveDst* Backend::EnsureResolveDst(uint32_t phys, uint32_t width,
+                                                uint32_t height, VkFormat format,
+                                                VkImageAspectFlags aspect) {
+  auto& dst = resolve_dsts_[phys];
+  if (dst.image && dst.width == width && dst.height == height && dst.format == format) {
+    return &dst;
+  }
+  if (texture_count_ >= kMaxTextures || SW(width) == 0 || SH(height) == 0) {
+    return nullptr;
+  }
+
+  ResolveDst replacement{};
+  if (!AllocImage(device_, phys_, SW(width), SH(height), format,
+                  VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                  &replacement.image, &replacement.memory)) {
+    if (replacement.image) vkDestroyImage(device_, replacement.image, nullptr);
+    if (replacement.memory) vkFreeMemory(device_, replacement.memory, nullptr);
+    return nullptr;
+  }
+  VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+  view.image = replacement.image;
+  view.viewType = VK_IMAGE_VIEW_TYPE_2D;
+  view.format = format;
+  view.subresourceRange = {aspect, 0, 1, 0, 1};
+  if (vkCreateImageView(device_, &view, nullptr, &replacement.view) != VK_SUCCESS) {
+    vkDestroyImage(device_, replacement.image, nullptr);
+    vkFreeMemory(device_, replacement.memory, nullptr);
+    return nullptr;
+  }
+
+  replacement.width = width;
+  replacement.height = height;
+  replacement.format = format;
+  replacement.heap_index = texture_count_++;
+  VkDescriptorImageInfo info{};
+  info.imageView = replacement.view;
+  info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+  VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+  write.dstSet = sets_[0];
+  write.dstBinding = 0;
+  write.dstArrayElement = replacement.heap_index;
+  write.descriptorCount = 1;
+  write.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+  write.pImageInfo = &info;
+  WaitFlight();
+  vkUpdateDescriptorSets(device_, 1, &write, 0, nullptr);
+
+  if (dst.image) {
+    if (options_.metal_layer) {
+      std::printf("[vk] resolve %08X: %ux%u format %d -> %ux%u format %d\n",
+                  phys, dst.width, dst.height, int(dst.format), width, height, int(format));
+    }
+    retired_images_.push_back({dst.image, dst.memory, dst.view});
+  }
+  dst = replacement;
+  texture_indices_[phys] = dst.heap_index;
+  return &dst;
+}
 
 bool Backend::EnsureMultisample(RtEntry* rt, uint32_t samples) {
   if (rt->ms_samples == samples && rt->ms_color != VK_NULL_HANDLE) return true;
@@ -3219,50 +3265,12 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
     const VkFormat dst_format = direct ? VK_FORMAT_D32_SFLOAT : VK_FORMAT_R32_SFLOAT;
     const VkImageAspectFlags dst_aspect =
         direct ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
-    ResolveDst& dst = resolve_dsts_[phys];
-    if (dst.image != VK_NULL_HANDLE &&
-        (dst.width != w || dst.height != h || dst.format != dst_format)) {
-      RetireResolveDst(dst);  // address reused at another size / kind: recreate
-    }
-    if (dst.image != VK_NULL_HANDLE && dst.depth_frame == frame_counter_ &&
-        dst.depth_pass == pass_index && dst.depth_src == rt) {
+    ResolveDst* target = EnsureResolveDst(phys, w, h, dst_format, dst_aspect);
+    if (!target) return;
+    ResolveDst& dst = *target;
+    if (dst.depth_frame == frame_counter_ && dst.depth_pass == pass_index &&
+        dst.depth_src == rt) {
       return;  // same depth already copied, nothing rendered since
-    }
-    dst.depth_frame = frame_counter_;
-    dst.depth_pass = pass_index;
-    dst.depth_src = rt;
-    if (dst.image == VK_NULL_HANDLE) {
-      dst.format = dst_format;
-      if (!AllocImage(device_, phys_, SW(w), SH(h), dst_format,
-                      VK_IMAGE_USAGE_SAMPLED_BIT |
-                          VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-                      &dst.image, &dst.memory)) {
-        return;
-      }
-      VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-      vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
-      vci.image = dst.image;
-      vci.format = dst_format;
-      vci.subresourceRange = {dst_aspect, 0, 1, 0, 1};
-      if (vkCreateImageView(device_, &vci, nullptr, &dst.view) != VK_SUCCESS) {
-        return;
-      }
-      dst.width = w;
-      dst.height = h;
-      if (dst.heap_index == 0) dst.heap_index = texture_count_ < kMaxTextures ? texture_count_++ : 0;
-      VkDescriptorImageInfo info{};
-      info.imageView = dst.view;
-      info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-      VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-      write.dstSet = sets_[0];
-      write.dstBinding = 0;
-      write.dstArrayElement = dst.heap_index;
-      write.descriptorCount = 1;
-      write.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
-      write.pImageInfo = &info;
-      WaitFlight();  // the set may be in use by the frame in flight
-      vkUpdateDescriptorSets(device_, 1, &write, 0, nullptr);
-      texture_indices_[phys] = dst.heap_index;
     }
     // Staged in GPU memory (the copies of one command buffer run in order,
     // so every copy reuses offset 0); --vktrace keeps the arena path because
@@ -3272,6 +3280,9 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
     const VkDeviceSize at =
         stage_in_arena ? Alloc(VkDeviceSize(SW(w)) * (SH(h)) * 4, 16) : 0;
     if (at == VkDeviceSize(-1)) return;
+    dst.depth_frame = frame_counter_;
+    dst.depth_pass = pass_index;
+    dst.depth_src = rt;
     if (options_.trace) depth_dbg.push_back({at, SW(w), SH(h), phys});
 
     VkImageMemoryBarrier2 b[2] = {};
@@ -3365,42 +3376,10 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
   auto take_front_snapshot = [&](uint32_t front_phys) {
     end_pass();
     pass_resumable = true;
-    ResolveDst& dst = resolve_dsts_[front_phys];
-    if (dst.image != VK_NULL_HANDLE && dst.format == VK_FORMAT_D32_SFLOAT) {
-      RetireResolveDst(dst);  // address was a depth copy: recreate as colour
-    }
-    if (dst.image == VK_NULL_HANDLE) {
-      if (!AllocImage(device_, phys_, SW(kWidth), SH(kHeight), VK_FORMAT_R8G8B8A8_UNORM,
-                      VK_IMAGE_USAGE_SAMPLED_BIT |
-                          VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-                      &dst.image, &dst.memory)) {
-        return;
-      }
-      VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-      vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
-      vci.image = dst.image;
-      vci.format = VK_FORMAT_R8G8B8A8_UNORM;
-      vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-      if (vkCreateImageView(device_, &vci, nullptr, &dst.view) != VK_SUCCESS) {
-        return;
-      }
-      dst.width = kWidth;
-      dst.height = kHeight;
-      if (dst.heap_index == 0) dst.heap_index = texture_count_ < kMaxTextures ? texture_count_++ : 0;
-      VkDescriptorImageInfo info{};
-      info.imageView = dst.view;
-      info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-      VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-      write.dstSet = sets_[0];
-      write.dstBinding = 0;
-      write.dstArrayElement = dst.heap_index;
-      write.descriptorCount = 1;
-      write.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
-      write.pImageInfo = &info;
-      WaitFlight();  // the set may be in use by the frame in flight
-      vkUpdateDescriptorSets(device_, 1, &write, 0, nullptr);
-      texture_indices_[front_phys] = dst.heap_index;
-    }
+    ResolveDst* target = EnsureResolveDst(front_phys, kWidth, kHeight,
+                                          VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT);
+    if (!target) return;
+    ResolveDst& dst = *target;
     if (options_.trace) {
       std::printf("[trace] front snapshot %08X -> 2D heap %u (textures=%u)\n",
                   front_phys, dst.heap_index, texture_count_);
@@ -4165,46 +4144,10 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
           }
           return;
         }
-        ResolveDst& dst = resolve_dsts_[r.phys];
-        if (dst.image != VK_NULL_HANDLE &&
-            (dst.width != dst_w || dst.height != dst_h ||
-             dst.format == VK_FORMAT_D32_SFLOAT)) {
-          RetireResolveDst(dst);  // address reused at another size / as colour
-        }
-        if (dst.image == VK_NULL_HANDLE) {
-          if (!AllocImage(device_, phys_, SW(dst_w), SH(dst_h),
-                          VK_FORMAT_R8G8B8A8_UNORM,
-                          VK_IMAGE_USAGE_SAMPLED_BIT |
-                              VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-                          &dst.image, &dst.memory)) {
-            return;
-          }
-          VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-          vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
-          vci.image = dst.image;
-          vci.format = VK_FORMAT_R8G8B8A8_UNORM;
-          vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-          if (vkCreateImageView(device_, &vci, nullptr, &dst.view) !=
-              VK_SUCCESS) {
-            return;
-          }
-          dst.width = dst_w;
-          dst.height = dst_h;
-          if (dst.heap_index == 0) dst.heap_index = texture_count_ < kMaxTextures ? texture_count_++ : 0;
-          VkDescriptorImageInfo info{};
-          info.imageView = dst.view;
-          info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-          VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-          write.dstSet = sets_[0];
-          write.dstBinding = 0;
-          write.dstArrayElement = dst.heap_index;
-          write.descriptorCount = 1;
-          write.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
-          write.pImageInfo = &info;
-          WaitFlight();  // the set may be in use by the frame in flight
-          vkUpdateDescriptorSets(device_, 1, &write, 0, nullptr);
-          texture_indices_[r.phys] = dst.heap_index;  // resolve overrides file
-        }
+        ResolveDst* target = EnsureResolveDst(r.phys, dst_w, dst_h,
+                                              VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT);
+        if (!target) return;
+        ResolveDst& dst = *target;
         // Transition src RT -> TRANSFER_SRC, dst -> TRANSFER_DST.
         VkImageMemoryBarrier2 barriers[2] = {};
         barriers[0].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
