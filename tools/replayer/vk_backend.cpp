@@ -153,7 +153,8 @@ bool AllocImage(VkDevice device, VkPhysicalDevice phys, uint32_t width,
                 uint32_t height, VkFormat format, VkImageUsageFlags usage,
                 VkImage* image, VkDeviceMemory* memory, uint32_t layers = 1,
                 uint32_t mip_levels = 1,
-                VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT);
+                VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT,
+                VkImageType image_type = VK_IMAGE_TYPE_2D);
 
 struct PipelineKey {
   // Shader content (ShaderInfo::cache_hash), never the guest VA: the live
@@ -280,7 +281,7 @@ class Backend {
   uint32_t UploadTexture(uint32_t phys, uint64_t hash = 0);  // heap index; 0 = white fallback
   // Uploads a decoded 2D (set 0) or 6-layer cube (set 2) image; returns its
   // index in that heap.
-  uint32_t UploadDecoded(uint32_t phys, const DecodedTexture& tex);
+  uint32_t UploadDecoded(uint32_t phys, const DecodedTexture& tex, bool volume = false);
   void EnsureCubeFallback();               // cube heap index 0 = white
   VkPipeline GetPipeline(const PipelineKey& key, const ShaderInfo* vs,
                          const ShaderInfo* ps);
@@ -380,6 +381,27 @@ class Backend {
   float bottom_bar_top_ = 1e30f;           // Layout2D: this frame's help bar
   // Per-frame cost of first uses (logged for slow frames): textures fetched
   // and decoded from guest memory, uploads, pipelines built.
+  struct FaultDraw {
+    uint64_t vs, ps, target;
+    size_t command;
+    uint32_t pass, caller, topology, stride, samples, count;
+    uint32_t viewport_w, viewport_h;
+    bool indexed, new_pipeline;
+    uint32_t textures[rs::capture::kTextureSlots];
+    uint32_t image_indices[rs::capture::kTextureSlots];
+    uint32_t cube_indices[rs::capture::kTextureSlots];
+  };
+  struct FaultFrame {
+    uint64_t index = 0;
+    uint32_t width = 0, height = 0, swap_image = UINT32_MAX;
+    uint32_t front_buffer = 0;
+    uint32_t texture_count = 0, cube_count = 0;
+    std::vector<FaultDraw> draws;
+    std::vector<rs::capture::ResolveRecord> resolves;
+    void Print(const char* label) const;
+  };
+  FaultFrame recording_fault_frame_, submitted_fault_frame_;
+
   uint32_t stat_tex_n_ = 0, stat_pipe_n_ = 0;
   // Pipeline cache (RenderOptions::pipeline_cache_path).
   VkPipelineCache pipeline_cache_ = VK_NULL_HANDLE;
@@ -858,6 +880,7 @@ class Backend {
     VkImageView view;
   };
   std::vector<RetiredImage> retired_images_;
+  RetiredImage volume_fallback_{};
   ResolveDst* EnsureResolveDst(uint32_t phys, uint32_t width, uint32_t height,
                                VkFormat format, VkImageAspectFlags aspect);
   void DestroyRetired() {
@@ -1683,9 +1706,9 @@ bool Backend::InitVulkan(bool validation) {
 bool AllocImage(VkDevice device, VkPhysicalDevice phys, uint32_t width,
                 uint32_t height, VkFormat format, VkImageUsageFlags usage,
                 VkImage* image, VkDeviceMemory* memory, uint32_t layers,
-                uint32_t mip_levels, VkSampleCountFlagBits samples) {
+                uint32_t mip_levels, VkSampleCountFlagBits samples, VkImageType image_type) {
   VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
-  ici.imageType = VK_IMAGE_TYPE_2D;
+  ici.imageType = image_type;
   ici.flags = layers == 6 ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0;
   ici.format = format;
   ici.extent = {width, height, 1};
@@ -1993,6 +2016,14 @@ void Backend::UploadFallbacks() {
     UploadDecoded(0xFFFFFFFFu, black);
   }
   EnsureCubeFallback();
+  if (!volume_fallback_.image) {
+    // The capture does not populate volume slots. Shaders use index zero
+    // for those slots, which must still refer to a valid 3D image.
+    DecodedTexture white;
+    white.width = white.height = white.layers = 1;
+    white.rgba.assign(4, 0xFF);
+    UploadDecoded(0, white, true);
+  }
 }
 
 void Backend::ResetTextureHeap() {
@@ -2031,7 +2062,7 @@ void Backend::EnsureCubeFallback() {
   UploadDecoded(0, white);  // cube heap index 0
 }
 
-uint32_t Backend::UploadDecoded(uint32_t phys, const DecodedTexture& full) {
+uint32_t Backend::UploadDecoded(uint32_t phys, const DecodedTexture& full, bool volume) {
   // Half-size textures (low-end setting): 2x2 box filter, 2D textures of
   // 256 px and up only (small ones and cube maps as they are).
   DecodedTexture half;
@@ -2056,7 +2087,7 @@ uint32_t Backend::UploadDecoded(uint32_t phys, const DecodedTexture& full) {
   }
   const DecodedTexture& tex = halve ? half : full;
   const bool cube = tex.layers == 6;
-  if (cube ? cube_count_ >= kMaxCubeTextures : texture_count_ >= kMaxTextures) {
+  if (!volume && (cube ? cube_count_ >= kMaxCubeTextures : texture_count_ >= kMaxTextures)) {
     static bool warned = false;
     if (!warned) {
       std::printf("[vk] texture heap full (%u 2D / %u cube) — white fallback from here\n",
@@ -2080,11 +2111,13 @@ uint32_t Backend::UploadDecoded(uint32_t phys, const DecodedTexture& full) {
                   VK_FORMAT_R8G8B8A8_UNORM,
                   VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
                       VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
-                  &image, &memory, tex.layers, mip_levels)) {
+                  &image, &memory, tex.layers, mip_levels, VK_SAMPLE_COUNT_1_BIT,
+                  volume ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D)) {
     return 0;
   }
   VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-  vci.viewType = cube ? VK_IMAGE_VIEW_TYPE_CUBE : VK_IMAGE_VIEW_TYPE_2D;
+  vci.viewType = volume ? VK_IMAGE_VIEW_TYPE_3D
+                        : cube ? VK_IMAGE_VIEW_TYPE_CUBE : VK_IMAGE_VIEW_TYPE_2D;
   vci.image = image;
   vci.format = VK_FORMAT_R8G8B8A8_UNORM;
   vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, mip_levels, 0,
@@ -2190,16 +2223,20 @@ uint32_t Backend::UploadDecoded(uint32_t phys, const DecodedTexture& full) {
     vkCmdPipelineBarrier2(cmd_, &fdep);
   }
 
-  const uint32_t index = cube ? cube_count_++ : texture_count_++;
-  images_.push_back(image);
-  image_mems_.push_back(memory);
-  image_views_.push_back(view);
+  const uint32_t index = volume ? 0 : cube ? cube_count_++ : texture_count_++;
+  if (volume) {
+    volume_fallback_ = {image, memory, view};
+  } else {
+    images_.push_back(image);
+    image_mems_.push_back(memory);
+    image_views_.push_back(view);
+  }
 
   VkDescriptorImageInfo info{};
   info.imageView = view;
   info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
   VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-  write.dstSet = cube ? sets_[2] : sets_[0];
+  write.dstSet = sets_[volume ? 1 : cube ? 2 : 0];
   write.dstBinding = 0;
   write.dstArrayElement = index;
   write.descriptorCount = 1;
@@ -2213,6 +2250,7 @@ uint32_t Backend::UploadDecoded(uint32_t phys, const DecodedTexture& full) {
   // GPU idle a frame).
   vkUpdateDescriptorSets(device_, 1, &write, 0, nullptr);
 
+  if (volume) return index;
   if (cube) {
     if (phys != 0) cube_indices_[phys] = index;
     std::printf("[vk] cube texture %08X %ux%u -> cube heap %u\n", phys, tex.width,
@@ -2679,6 +2717,7 @@ bool Backend::Init(const RenderOptions& options) {
   VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
   VK_CHECK(vkBeginCommandBuffer(cmd_, &begin));
   UploadFallbacks();
+  if (!volume_fallback_.image) return false;
   VK_CHECK(vkEndCommandBuffer(cmd_));
   {
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
@@ -2702,6 +2741,35 @@ bool Backend::Run(const FrameData& frame, const RenderOptions& options) {
               static_cast<unsigned long long>(frame.index),
               options.output_bmp.c_str(), ok ? "ok" : "WRITE FAILED");
   return ok;
+}
+
+void Backend::FaultFrame::Print(const char* label) const {
+  if (width == 0) return;
+  std::printf("[gpu-fault] %s frame=%llu size=%ux%u swap_image=%u front=%08X "
+              "textures=%u cubes=%u draws=%zu resolves=%zu\n",
+              label, static_cast<unsigned long long>(index), width, height, swap_image,
+              front_buffer, texture_count, cube_count, draws.size(), resolves.size());
+  for (const FaultDraw& d : draws) {
+    std::printf("[gpu-fault] draw cmd=%zu pass=%u rt=%08llX caller=%08X "
+                "vs=%016llX ps=%016llX new=%d topology=%u stride=%u samples=%u "
+                "count=%u indexed=%d viewport=%ux%u",
+                d.command, d.pass, static_cast<unsigned long long>(d.target), d.caller,
+                static_cast<unsigned long long>(d.vs), static_cast<unsigned long long>(d.ps),
+                int(d.new_pipeline), d.topology, d.stride, d.samples, d.count,
+                int(d.indexed), d.viewport_w, d.viewport_h);
+    for (uint32_t slot = 0; slot < rs::capture::kTextureSlots; ++slot) {
+      if (d.textures[slot]) {
+        std::printf(" s%u=%08X/2d:%u/cube:%u", slot, d.textures[slot],
+                    d.image_indices[slot], d.cube_indices[slot]);
+      }
+    }
+    std::printf("\n");
+  }
+  for (const auto& r : resolves) {
+    std::printf("[gpu-fault] resolve cmd=%u phys=%08X fetch=%08X,%08X,%08X,%08X,%08X,%08X\n",
+                r.command_index, r.phys, r.fetch[0], r.fetch[1], r.fetch[2],
+                r.fetch[3], r.fetch[4], r.fetch[5]);
+  }
 }
 
 bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
@@ -3502,6 +3570,11 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
     }
   };
 
+  const bool track_gpu_fault = options_.metal_layer != nullptr;
+  if (track_gpu_fault) {
+    recording_fault_frame_.draws.clear();
+    recording_fault_frame_.draws.reserve(frame.draws.size());
+  }
   size_t inline_cursor = 0, indexed_cursor = 0;
   uint32_t drawn = 0, skipped = 0;
   uint32_t crowd_filtered = 0;
@@ -4042,6 +4115,7 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
       }
       alpha_threshold = key.alpha_test ? ref : 0.0f;
     }
+    const uint32_t pipeline_count_before = stat_pipe_n_;
     VkPipeline pipeline = GetPipeline(key, vs, ps);
     if (pipeline == VK_NULL_HANDLE) {
       ++skipped;
@@ -4084,6 +4158,16 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
         ++skipped;
         return;
       }
+    }
+    if (track_gpu_fault) {
+      auto& trace = recording_fault_frame_.draws.emplace_back(FaultDraw{
+          vs->container_fnv, ps->container_fnv, cur_key, trace_ci, pass_index,
+          d.dispatch_caller, topology, stride, active_samples,
+          index_count != 0 ? index_count : d.count, draw_vp_w, draw_vp_h,
+          index_count != 0, stat_pipe_n_ != pipeline_count_before, {}, {}, {}});
+      std::memcpy(trace.textures, d.textures, sizeof(trace.textures));
+      std::memcpy(trace.image_indices, shared + kShared2DBase / 4, sizeof(trace.image_indices));
+      std::memcpy(trace.cube_indices, shared + kSharedCubeBase / 4, sizeof(trace.cube_indices));
     }
     last_draw_rt = cur_rt;
     ++draws_in_pass;
@@ -4716,13 +4800,30 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
   WaitFlight();
   const auto t_waited = std::chrono::steady_clock::now();
   VK_CHECK(vkResetFences(device_, 1, &slots_[slot_].fence));
-  const VkResult submitted = vkQueueSubmit(queue_, 1, &submit, slots_[slot_].fence);
-  if (submitted == VK_ERROR_DEVICE_LOST) {
-    std::printf("[vk] device lost submitting frame %llu (%ux%u, %zu draws)\n",
-                static_cast<unsigned long long>(frame.index), out_w_, out_h_, frame.draws.size());
+  if (track_gpu_fault) {
+    recording_fault_frame_.index = frame.index;
+    recording_fault_frame_.width = out_w_;
+    recording_fault_frame_.height = out_h_;
+    recording_fault_frame_.swap_image = present_index;
+    recording_fault_frame_.front_buffer = frame.front_buffer_phys;
+    recording_fault_frame_.texture_count = texture_count_;
+    recording_fault_frame_.cube_count = cube_count_;
+    recording_fault_frame_.resolves = frame.resolves;
+  }
+  const auto report_device_loss = [&](const char* operation) {
+    std::printf("[vk] device lost in %s for frame %llu\n", operation,
+                static_cast<unsigned long long>(frame.index));
+    if (track_gpu_fault) {
+      // Metal executes asynchronously: a submit error can report the
+      // command buffer immediately before the one we are submitting.
+      submitted_fault_frame_.Print("previous submission");
+      recording_fault_frame_.Print("current submission");
+    }
     std::fflush(stdout);
     window_open_ = false;
-  }
+  };
+  const VkResult submitted = vkQueueSubmit(queue_, 1, &submit, slots_[slot_].fence);
+  if (submitted == VK_ERROR_DEVICE_LOST) report_device_loss("vkQueueSubmit");
   VK_CHECK(submitted);
   slots_[slot_].in_flight = true;
   if (present_index != UINT32_MAX) {
@@ -4733,11 +4834,16 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
     pi.pSwapchains = &swapchain_;
     pi.pImageIndices = &present_index;
     const VkResult pr = vkQueuePresentKHR(queue_, &pi);
+    if (pr == VK_ERROR_DEVICE_LOST) {
+      report_device_loss("vkQueuePresentKHR");
+      return false;
+    }
     if (pr == VK_ERROR_SURFACE_LOST_KHR) surface_lost_ = true;
     if (pr == VK_ERROR_OUT_OF_DATE_KHR || (pr == VK_SUBOPTIMAL_KHR && kRebuildOnSuboptimal)) {
       swapchain_dirty_ = true;
     }
   }
+  if (track_gpu_fault) std::swap(recording_fault_frame_, submitted_fault_frame_);
   // Readbacks, pass dumps and --vktrace read what this frame wrote.
   if (want_rgba || options_.trace) WaitFlight();
   {
@@ -5015,6 +5121,7 @@ Backend::~Backend() {
     for (VkImage i : images_) vkDestroyImage(device_, i, nullptr);
     for (VkDeviceMemory m : image_mems_) vkFreeMemory(device_, m, nullptr);
     for (auto& [key, rt] : rt_pool_) DestroyRt(rt);
+    if (volume_fallback_.image) retired_images_.push_back(volume_fallback_);
     DestroyRetired();
     for (auto& [id, t] : overlay_textures_) DestroyOverlayTexture(t);
     DestroyDepthStage();
