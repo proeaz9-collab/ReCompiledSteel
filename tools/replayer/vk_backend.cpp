@@ -401,6 +401,7 @@ class Backend {
     void Print(const char* label) const;
   };
   FaultFrame recording_fault_frame_, submitted_fault_frame_;
+  bool robot_composite_skip_logged_ = false;
 
   uint32_t stat_tex_n_ = 0, stat_pipe_n_ = 0;
   // Pipeline cache (RenderOptions::pipeline_cache_path).
@@ -3628,6 +3629,18 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
     }
     if (d.ps_container != 0 && ps == nullptr) ps = shaders_.FindByVa(d.ps_object);
     if (vs == nullptr || ps == nullptr) {
+      ++skipped;
+      return;
+    }
+    // The first execution of this robot-selection composite coincides with
+    // a Metal command-buffer page fault. Bypass only that effect on iPad.
+    if (options_.metal_layer != nullptr && d.dispatch_caller == 0x821DA388u &&
+        vs->container_fnv == 0x91B0AEA83143E712ull &&
+        ps->container_fnv == 0x5A1C49A8A0598603ull) {
+      if (!robot_composite_skip_logged_) {
+        std::printf("[vk] iPad: bypassing robot selection composite 5A1C49A8A0598603\n");
+        robot_composite_skip_logged_ = true;
+      }
       ++skipped;
       return;
     }
