@@ -3316,7 +3316,7 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
   std::vector<DepthDbg> depth_dbg;
   auto copy_depth_to = [&](RtEntry* rt, uint32_t phys, uint32_t w,
                            uint32_t h) {
-    if (rt == nullptr || rt->depth == VK_NULL_HANDLE) return;
+    if (rt == nullptr || rt->depth == VK_NULL_HANDLE || !rt->depth_ready) return;
     end_pass();
     pass_resumable = true;
     w = std::min(w, rt->width);
@@ -3341,10 +3341,10 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
         dst.depth_src == rt) {
       return;  // same depth already copied, nothing rendered since
     }
-    // Staged in GPU memory (the copies of one command buffer run in order,
-    // so every copy reuses offset 0); --vktrace keeps the arena path because
-    // it reads the staged depth back for its statistics.
-    const bool stage_in_arena = !direct && (options_.trace || !EnsureDepthStage());
+    // Metal uses a separate range for each depth copy. Several depth resolves
+    // can be recorded back to back on the robot selection screen.
+    const bool stage_in_arena =
+        !direct && (options_.metal_layer != nullptr || options_.trace || !EnsureDepthStage());
     const VkBuffer stage = stage_in_arena ? arena_ : depth_stage_;
     const VkDeviceSize at =
         stage_in_arena ? Alloc(VkDeviceSize(SW(w)) * (SH(h)) * 4, 16) : 0;
@@ -3408,6 +3408,13 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
     to_img.imageExtent = {SW(w), SH(h), 1};
     vkCmdCopyBufferToImage(cmd_, stage, dst.image,
                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &to_img);
+    if (!stage_in_arena) {
+      // The next resolve writes to the same staging range. Its write must
+      // wait for the current copy's read, even when the images differ.
+      mb.srcAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
+      mb.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+      vkCmdPipelineBarrier2(cmd_, &mdep);
+    }
     }
 
     VkImageMemoryBarrier2 after[2] = {};
