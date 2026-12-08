@@ -4523,6 +4523,11 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
     draw_list_once_ = false;
   }
 
+  // Select the full-frame surface before transitioning it for both readback
+  // and presentation. The last draw can land in a small scratch attachment.
+  if (last_draw_rt->width < kWidth || last_draw_rt->height < kHeight) {
+    last_draw_rt = final_rt;
+  }
   // Copy out the full-frame render target and write the BMP.
   {
     VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
@@ -4553,9 +4558,6 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
         shot_h_ = (uint32_t(float(kWidth) / options_.picture_aspect + 0.5f)) & ~1u;
       }
       copy.imageExtent = {shot_w_, shot_h_, 1};
-    }
-    if (last_draw_rt->width < kWidth || last_draw_rt->height < kHeight) {
-      last_draw_rt = final_rt;  // a small scratch surface cannot be the frame
     }
     capture_used_ = false;
     if (capture_full_ && want_rgba && options_.dump_passes_dir.empty() &&
@@ -4771,7 +4773,14 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
   WaitFlight();
   const auto t_waited = std::chrono::steady_clock::now();
   VK_CHECK(vkResetFences(device_, 1, &slots_[slot_].fence));
-  VK_CHECK(vkQueueSubmit(queue_, 1, &submit, slots_[slot_].fence));
+  const VkResult submitted = vkQueueSubmit(queue_, 1, &submit, slots_[slot_].fence);
+  if (submitted == VK_ERROR_DEVICE_LOST) {
+    std::printf("[vk] device lost submitting frame %llu (%ux%u, %zu draws)\n",
+                static_cast<unsigned long long>(frame.index), out_w_, out_h_, frame.draws.size());
+    std::fflush(stdout);
+    window_open_ = false;
+  }
+  VK_CHECK(submitted);
   slots_[slot_].in_flight = true;
   if (present_index != UINT32_MAX) {
     VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};

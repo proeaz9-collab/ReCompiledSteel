@@ -16,6 +16,9 @@
 
 #ifdef __APPLE__
 #include <TargetConditionals.h>
+#if TARGET_OS_IOS
+#include <unistd.h>
+#endif
 #endif
 
 #ifdef _WIN32
@@ -444,6 +447,10 @@ void WorkerMain() {
     // Fully buffered (64 KB) and flushed with every 120-frame report; an
     // unbuffered log made every backend line a write syscall.
     std::setvbuf(stdout, nullptr, _IOFBF, 1 << 16);
+#if defined(__APPLE__) && TARGET_OS_IOS
+    // MoltenVK reports Metal command-buffer errors on stderr.
+    dup2(fileno(stdout), STDERR_FILENO);
+#endif
   }
   GuestTextureSource source;
   source.base = g_base;
@@ -787,8 +794,12 @@ void WorkerMain() {
     if (dump_this) renderer->SetDumpPassesDir(std::string());
     if (!rendered) {
       if (!renderer->WindowOpen()) {
-        REXLOG_INFO("[native-present] window closed — disabled");
-        g_failed.store(true);
+        {
+          std::lock_guard<std::mutex> lock(g_handoff_mutex);
+          g_failed.store(true);
+        }
+        g_consumed_cv.notify_all();
+        REXLOG_INFO("[native-present] renderer stopped; see rs_native_print.log");
       }
       continue;
     }
