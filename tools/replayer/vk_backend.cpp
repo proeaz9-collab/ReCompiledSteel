@@ -3525,6 +3525,7 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
 
   size_t inline_cursor = 0, indexed_cursor = 0;
   uint32_t drawn = 0, skipped = 0;
+  uint32_t crowd_filtered = 0;
   size_t stride_mismatch_logged = 0;
   size_t trace_ci = 0;
 
@@ -3588,7 +3589,10 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
     // Nova's GPU time in the arena scene).
     if (options_.no_crowd) {
       const uint32_t vs_id = uint32_t(vs->container_fnv >> 32);
-      if (vs_id == 0xF32A48B5u || vs_id == 0xD5D3FAC3u) return;
+      if (vs_id == 0xF32A48B5u || vs_id == 0xD5D3FAC3u) {
+        ++crowd_filtered;
+        return;
+      }
     }
     // The title's direct post-process draws (bloom/DOF) read sampler slots
     // 8-19, which captures before v10 did not record: skip them there rather
@@ -4843,9 +4847,9 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
   if (!want_rgba) {
     uint32_t indexed = 0;
     for (const DrawRecord& d : frame.draws) indexed += d.kind == DrawKind::kIndexed;
-    std::printf("[vk] frame %llu: drawn=%u skipped=%u indexed=%u resolves=%zu\n",
+    std::printf("[vk] frame %llu: drawn=%u skipped=%u indexed=%u resolves=%zu crowd_filtered=%u\n",
                 static_cast<unsigned long long>(frame.index), drawn, skipped,
-                indexed, frame.resolves.size());
+                indexed, frame.resolves.size(), crowd_filtered);
     return true;
   }
   void* readback_ptr = nullptr;

@@ -343,9 +343,8 @@ void ShapeInternalResolution(float aspect, uint32_t& w, uint32_t& h) {
 // Handoff: the guest thread drops the newest serialized frame here (2026-09-06:
 // the first cut rendered synchronously inside the frame-end hook, under the
 // capture mutex — every draw hook on other threads stalled for the whole
-// render and loading never progressed). The worker takes the latest frame
-// and renders it; frames arriving while it is busy are replaced, never
-// queued, so the game's own pacing is untouched.
+// render and loading never progressed). The worker renders off the guest
+// thread, with one pending frame and backpressure when preserving frames.
 std::mutex g_handoff_mutex;
 std::condition_variable g_handoff_cv;
 std::condition_variable g_consumed_cv;  // worker took the pending frame
@@ -1002,8 +1001,20 @@ void Publish(uint8_t* base, Handoff& bytes) {
   // replaces one the worker has not taken, so a slow GPU shows fewer frames
   // instead of slowing the game down.
   if (!g_pending.empty() && !REXCVAR_GET(realsteel_native_keep_speed)) {
-    g_consumed_cv.wait_for(lock, std::chrono::milliseconds(200),
-                           [] { return g_pending.empty() || g_failed.load(); });
+#if defined(__APPLE__) && TARGET_OS_IOS
+    // Metal can take longer than a frame to compile the first pipelines for
+    // a new scene. Keep the pending frame through that stall so one-time
+    // draws survive the transition. Shutdown wakes this wait immediately.
+    constexpr auto wait_limit = std::chrono::seconds(5);
+#else
+    constexpr auto wait_limit = std::chrono::milliseconds(200);
+#endif
+    if (!g_consumed_cv.wait_for(lock, wait_limit, [] {
+          return g_pending.empty() || g_failed.load();
+        })) {
+      REXLOG_WARN("[native-present] replacing a pending frame after a {} ms renderer stall",
+                  std::chrono::duration_cast<std::chrono::milliseconds>(wait_limit).count());
+    }
   }
   if (g_failed.load()) return;
   if (!g_pending.empty()) ++g_dropped;  // replaced unseen
