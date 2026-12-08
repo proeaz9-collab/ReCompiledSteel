@@ -41,10 +41,15 @@ UIButton* Button(NSString* title, BOOL prominent) {
                                             : [UIButtonConfiguration tintedButtonConfiguration];
   config.title = title;
   config.cornerStyle = UIButtonConfigurationCornerStyleMedium;
-  config.buttonSize = UIButtonConfigurationSizeLarge;
+  config.buttonSize = UIButtonConfigurationSizeMedium;
   config.baseBackgroundColor = [UIColor colorWithRed:1.0 green:0.62 blue:0.25 alpha:1];
   if (prominent) config.baseForegroundColor = UIColor.blackColor;
-  return [UIButton buttonWithConfiguration:config primaryAction:nil];
+  UIButton* button = [UIButton buttonWithConfiguration:config primaryAction:nil];
+  NSLayoutConstraint* minimumHeight =
+      [button.heightAnchor constraintGreaterThanOrEqualToConstant:44];
+  minimumHeight.priority = UILayoutPriorityRequired - 1;
+  minimumHeight.active = YES;
+  return button;
 }
 
 }  // namespace
@@ -87,7 +92,7 @@ UIButton* Button(NSString* title, BOOL prominent) {
     [scroll.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor]
   ]];
 
-  UILabel* title = Label(@"ReCompiled Steel", UIFontTextStyleLargeTitle, UIColor.labelColor);
+  UILabel* title = Label(@"ReCompiled Steel", UIFontTextStyleTitle2, UIColor.labelColor);
   instructions_ =
       Label(@"Choose your Xbox 360 game and Title Update. Unzip the archives in Files first.",
             UIFontTextStyleBody, UIColor.secondaryLabelColor);
@@ -110,22 +115,22 @@ UIButton* Button(NSString* title, BOOL prominent) {
     title, instructions_, game_, update_, choose_, refresh_, install_, play_, progress_, status_
   ]];
   stack.axis = UILayoutConstraintAxisVertical;
-  stack.spacing = 12;
+  stack.spacing = 8;
   stack.translatesAutoresizingMaskIntoConstraints = NO;
-  [stack setCustomSpacing:22 afterView:instructions_];
+  [stack setCustomSpacing:12 afterView:instructions_];
   [scroll addSubview:stack];
   UILayoutGuide* content = scroll.contentLayoutGuide;
   UILayoutGuide* frame = scroll.frameLayoutGuide;
   NSLayoutConstraint* preferredWidth =
-      [stack.widthAnchor constraintEqualToAnchor:frame.widthAnchor constant:-48];
+      [stack.widthAnchor constraintEqualToAnchor:frame.widthAnchor constant:-32];
   preferredWidth.priority = UILayoutPriorityDefaultHigh;
   [NSLayoutConstraint activateConstraints:@[
-    [stack.topAnchor constraintEqualToAnchor:content.topAnchor constant:24],
-    [stack.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:-24],
+    [stack.topAnchor constraintEqualToAnchor:content.topAnchor constant:16],
+    [stack.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:-16],
     [content.widthAnchor constraintEqualToAnchor:frame.widthAnchor],
     [stack.centerXAnchor constraintEqualToAnchor:frame.centerXAnchor],
-    [stack.widthAnchor constraintLessThanOrEqualToConstant:520],
-    [stack.widthAnchor constraintLessThanOrEqualToAnchor:frame.widthAnchor constant:-48],
+    [stack.widthAnchor constraintLessThanOrEqualToConstant:400],
+    [stack.widthAnchor constraintLessThanOrEqualToAnchor:frame.widthAnchor constant:-32],
     preferredWidth
   ]];
   [self refresh];
@@ -169,6 +174,7 @@ UIButton* Button(NSString* title, BOOL prominent) {
 - (void)chooseFiles {
   UIDocumentPickerViewController* picker =
       [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeItem] asCopy:YES];
+  picker.modalPresentationStyle = UIModalPresentationFullScreen;
   picker.allowsMultipleSelection = YES;
   picker.delegate = self;
   [self presentViewController:picker animated:YES completion:nil];
