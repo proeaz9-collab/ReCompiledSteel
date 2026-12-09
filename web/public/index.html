@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>ReCompiled Steel — веблобі</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/lobby.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <p class="brand">ReCompiled Steel</p>
+      <h1>Веблобі</h1>
+      <p>Створи кімнату для двох або приєднайся за кодом друга.</p>
+    </header>
+    <section class="panel" aria-label="Вхід до кімнати">
+      <form id="entry">
+        <label for="nickname">Твій нік</label>
+        <input id="nickname" placeholder="Наприклад, Atom" autocomplete="nickname" maxlength="48" required>
+        <div id="code-field">
+          <label for="room-code">Код кімнати</label>
+          <input id="room-code" placeholder="6 символів" autocapitalize="characters" autocomplete="off" spellcheck="false" maxlength="6">
+        </div>
+        <div class="actions">
+          <button id="join" value="join" type="submit">Приєднатися</button>
+          <button id="create" value="create" type="submit" class="secondary">Створити кімнату</button>
+        </div>
+      </form>
+      <div id="room" hidden>
+        <h2 id="room-title">Кімната <span id="display-code"></span></h2>
+        <ul id="players" aria-label="Гравці"></ul>
+        <label for="invite">Посилання для друга</label>
+        <input id="invite" readonly>
+        <div class="actions">
+          <button id="copy" type="button">Скопіювати</button>
+          <button id="leave" type="button" class="secondary">Вийти</button>
+        </div>
+      </div>
+      <p id="status" role="status"></p>
+    </section>
+    <p class="footnote">Кімнати вже працюють. Бої стануть доступні після перенесення рушія в браузер.</p>
+  </main>
+</body>
+</html>
