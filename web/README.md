@@ -102,8 +102,16 @@ fibers. Run
 `thirdparty/fmt` submodule. The test runs the actual SDK clock and exercises
 shared atomic increments from two WebAssembly threads. It also suspends
 and resumes a fiber with its C++ call stack intact. Actions runs this test
-for both 32-bit and 64-bit WebAssembly and records a separate build attempt
-for the rest of the SDK.
+for both 32-bit and 64-bit WebAssembly.
+
+`runtime/check-threading.sh /path/to/rexglue-sdk` uses the SDK's actual
+thread implementation. Initialize its `thirdparty/cli11`, `thirdparty/fmt`,
+`thirdparty/spdlog` and `thirdparty/tomlplusplus` submodules first. The
+test checks that a worker has a stable thread ID, drains queued callbacks
+in order during alertable waits, and can suspend and resume itself through
+the thread state condition variable. The browser backend rejects suspension
+of a different running worker until the guest exposes cooperative safe
+points. Actions also records a separate build attempt for the rest of the SDK.
 
 ## WebGPU presentation
 

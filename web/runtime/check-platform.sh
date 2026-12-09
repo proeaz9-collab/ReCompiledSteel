@@ -15,7 +15,7 @@ work_dir="$(mktemp -d)"
 trap 'rm -rf -- "$work_dir"' EXIT
 
 git -C "$sdk_dir" archive "$sdk_rev" CMakeLists.txt include/rex \
-    src/core/CMakeLists.txt src/core/atomic_posix.cpp src/core/clock_posix.cpp src/ui/CMakeLists.txt |
+    src/core src/ui/CMakeLists.txt |
     tar -x -C "$work_dir"
 (
     cd "$work_dir"

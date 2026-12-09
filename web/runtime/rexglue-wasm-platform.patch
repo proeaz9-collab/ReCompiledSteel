@@ -92,16 +92,17 @@ index 352af67..bfc54bd 100644
    ucontext_t context_{};
    std::vector<uint8_t> stack_;
 diff --git a/src/core/CMakeLists.txt b/src/core/CMakeLists.txt
-index 1ddafd0..028c382 100644
+index 1ddafd0..ec37a89 100644
 --- a/src/core/CMakeLists.txt
 +++ b/src/core/CMakeLists.txt
-@@ -76,6 +76,11 @@ elseif(UNIX)
+@@ -76,6 +76,12 @@ elseif(UNIX)
      )
  endif()
 
 +if(EMSCRIPTEN)
 +    target_sources(rexcore PRIVATE fiber_web.cpp)
-+    target_link_options(rexcore INTERFACE -sASYNCIFY=1)
++    target_compile_options(rexcore PUBLIC -pthread)
++    target_link_options(rexcore INTERFACE -pthread -sASYNCIFY=1)
 +endif()
 +
  # Xenos data-format layer (stateless; headers under include/rex/graphics/).
@@ -231,6 +232,379 @@ index 0000000..98f8ddf
 +}
 +
 +}  // namespace rex::thread
+diff --git a/src/core/platform/console_posix.cpp b/src/core/platform/console_posix.cpp
+index 669842b..f82f043 100644
+--- a/src/core/platform/console_posix.cpp
++++ b/src/core/platform/console_posix.cpp
+@@ -12,7 +12,7 @@
+ #include <rex/platform.h>
+ #include <rex/platform/console.h>
+
+-static_assert(REX_PLATFORM_LINUX || REX_PLATFORM_MAC, "This file is POSIX-only");
++static_assert(REX_PLATFORM_LINUX || REX_PLATFORM_MAC || REX_PLATFORM_WEB, "This file requires POSIX APIs");
+
+ #include <unistd.h>
+
+diff --git a/src/core/platform/env_posix.cpp b/src/core/platform/env_posix.cpp
+index fb794b2..32f271f 100644
+--- a/src/core/platform/env_posix.cpp
++++ b/src/core/platform/env_posix.cpp
+@@ -12,7 +12,7 @@
+ #include <rex/platform.h>
+ #include <rex/platform/env.h>
+
+-static_assert(REX_PLATFORM_LINUX || REX_PLATFORM_MAC, "This file is POSIX-only");
++static_assert(REX_PLATFORM_LINUX || REX_PLATFORM_MAC || REX_PLATFORM_WEB, "This file requires POSIX APIs");
+
+ #include <cstdlib>
+ #include <string>
+diff --git a/src/core/threading_posix.cpp b/src/core/threading_posix.cpp
+index 9ac8d15..c2adcfe 100644
+--- a/src/core/threading_posix.cpp
++++ b/src/core/threading_posix.cpp
+@@ -9,7 +9,8 @@
+ #include <rex/platform.h>
+ #include <rex/thread.h>
+
+-static_assert(REX_PLATFORM_LINUX || REX_PLATFORM_MAC, "This file is POSIX-only");
++static_assert(REX_PLATFORM_LINUX || REX_PLATFORM_MAC || REX_PLATFORM_WEB,
++              "This file requires POSIX threads");
+
+ #include <signal.h>
+
+@@ -98,6 +99,7 @@ inline timespec DurationToTimeSpec(std::chrono::duration<_Rep, _Period> duration
+   return timespec{div.quot, div.rem};
+ }
+
++#if !REX_PLATFORM_WEB
+ // Thread interruption is done using user-defined signals
+ // This implementation uses the SIGRTMAX - SIGRTMIN to signal to a thread
+ // gdb tip, for SIG = SIGRTMIN + SignalType : handle SIG nostop
+@@ -170,6 +172,8 @@ void install_signal_handler(SignalType type) {
+   }
+ }
+
++#endif
++
+ // TODO(dougvj)
+ void EnableAffinityConfiguration() {}
+
+@@ -178,6 +182,10 @@ void EnableAffinityConfiguration() {}
+ uint32_t current_thread_system_id() {
+ #if defined(__APPLE__)
+   return static_cast<uint32_t>(pthread_mach_thread_np(pthread_self()));
++#elif REX_PLATFORM_WEB
++  static std::atomic<uint32_t> next_thread_id{1};
++  thread_local const uint32_t id = next_thread_id.fetch_add(1, std::memory_order_relaxed);
++  return id;
+ #else
+   return static_cast<uint32_t>(syscall(SYS_gettid));
+ #endif
+@@ -639,7 +647,7 @@ class PosixCondition<Thread> : public PosixConditionBase {
+         suspend_count_(0) {
+ #if defined(__APPLE__)
+     suspend_sem_ = RexCreateAnonymousSemaphore();
+-#else
++#elif !REX_PLATFORM_WEB
+     sem_init(&suspend_sem_, 0, 0);
+ #endif
+ #if REX_PLATFORM_ANDROID
+@@ -655,6 +663,9 @@ class PosixCondition<Thread> : public PosixConditionBase {
+       pthread_attr_destroy(&attr);
+       return false;
+     }
++#if REX_PLATFORM_WEB
++    priority_.store(params.initial_priority, std::memory_order_relaxed);
++#else
+     if (params.initial_priority != 0) {
+       sched_param sched{};
+       sched.sched_priority = params.initial_priority + 1;
+@@ -667,6 +678,7 @@ class PosixCondition<Thread> : public PosixConditionBase {
+         return false;
+       }
+     }
++#endif
+     if (pthread_create(&thread_, &attr, ThreadStartRoutine, start_data) != 0) {
+       pthread_attr_destroy(&attr);
+       return false;
+@@ -683,9 +695,12 @@ class PosixCondition<Thread> : public PosixConditionBase {
+         exit_code_(0),
+         state_(State::kRunning),
+         suspend_count_(0) {
++#if REX_PLATFORM_WEB
++    system_id_ = current_thread_system_id();
++#endif
+ #if defined(__APPLE__)
+     suspend_sem_ = RexCreateAnonymousSemaphore();
+-#else
++#elif !REX_PLATFORM_WEB
+     sem_init(&suspend_sem_, 0, 0);
+ #endif
+ #if REX_PLATFORM_ANDROID
+@@ -703,6 +718,10 @@ class PosixCondition<Thread> : public PosixConditionBase {
+
+   std::string name() const {
+     WaitStarted();
++#if REX_PLATFORM_WEB
++    std::lock_guard lock(state_mutex_);
++    return web_name_;
++#else
+     auto result = std::array<char, 17>{'\0'};
+     std::unique_lock<std::mutex> lock(state_mutex_);
+     if (state_ != State::kUninitialized && state_ != State::kFinished) {
+@@ -725,13 +744,16 @@ class PosixCondition<Thread> : public PosixConditionBase {
+ #endif
+     }
+     return std::string(result.data());
++#endif
+   }
+
+   void set_name(const std::string& name) {
+     WaitStarted();
+     std::unique_lock<std::mutex> lock(state_mutex_);
+     if (state_ != State::kUninitialized && state_ != State::kFinished) {
+-#if defined(__APPLE__)
++#if REX_PLATFORM_WEB
++      web_name_ = name;
++#elif defined(__APPLE__)
+       // macOS pthread_setname_np() only names the calling thread.
+       if (pthread_equal(thread_, pthread_self())) {
+         pthread_setname_np(std::string(name).c_str());
+@@ -758,13 +780,20 @@ class PosixCondition<Thread> : public PosixConditionBase {
+
+ #if defined(__APPLE__)
+   uint32_t system_id() const { return static_cast<uint32_t>(pthread_mach_thread_np(thread_)); }
++#elif REX_PLATFORM_WEB
++  uint32_t system_id() const {
++    WaitStarted();
++    return system_id_;
++  }
+ #else
+   uint32_t system_id() const { return static_cast<uint32_t>(thread_); }
+ #endif
+
+   uint64_t affinity_mask() {
+     WaitStarted();
+-#if defined(__APPLE__)
++#if REX_PLATFORM_WEB
++    return affinity_.load(std::memory_order_relaxed);
++#elif defined(__APPLE__)
+     // macOS doesn't expose Linux-style pthread affinity masks; report every
+     // logical processor as available.
+     auto cpu_count = std::min<uint32_t>(logical_processor_count(), 64);
+@@ -795,7 +824,9 @@ class PosixCondition<Thread> : public PosixConditionBase {
+
+   void set_affinity_mask(uint64_t mask) {
+     WaitStarted();
+-#if defined(__APPLE__)
++#if REX_PLATFORM_WEB
++    affinity_.store(mask, std::memory_order_relaxed);
++#elif defined(__APPLE__)
+     // macOS doesn't expose Linux-style pthread affinity masks; keep this a
+     // no-op so higher layers can build and run.
+     (void)mask;
+@@ -821,6 +852,9 @@ class PosixCondition<Thread> : public PosixConditionBase {
+
+   int priority() {
+     WaitStarted();
++#if REX_PLATFORM_WEB
++    return priority_.load(std::memory_order_relaxed);
++#else
+     int policy;
+     sched_param param{};
+     int ret = pthread_getschedparam(thread_, &policy, &param);
+@@ -829,10 +863,14 @@ class PosixCondition<Thread> : public PosixConditionBase {
+     }
+
+     return param.sched_priority;
++#endif
+   }
+
+   void set_priority(int new_priority) {
+     WaitStarted();
++#if REX_PLATFORM_WEB
++    priority_.store(new_priority, std::memory_order_relaxed);
++#else
+     sched_param param{};
+     param.sched_priority = new_priority;
+     int result = pthread_setschedparam(thread_, SCHED_FIFO, &param);
+@@ -849,6 +887,7 @@ class PosixCondition<Thread> : public PosixConditionBase {
+           break;
+       }
+     }
++#endif
+   }
+
+   void QueueUserCallback(std::function<void()> callback) {
+@@ -859,6 +898,11 @@ class PosixCondition<Thread> : public PosixConditionBase {
+       has_pending_user_callbacks_.store(true, std::memory_order_release);
+     }
+
++#if REX_PLATFORM_WEB
++    // Alertable waits poll this queue in one-millisecond slices.
++    // Web Workers cannot receive POSIX signal wakeups.
++    return;
++#else
+     // If the callback is queued on the current thread, don't self-signal.
+     // Alertable waits drain this queue in normal thread context.
+     if (pthread_equal(thread_, pthread_self())) {
+@@ -885,6 +929,7 @@ class PosixCondition<Thread> : public PosixConditionBase {
+     if (result != 0) {
+       REXSYS_WARN("QueueUserCallback: signal delivery failed ({})", result);
+     }
++#endif
+   }
+
+   bool DispatchQueuedUserCallbacks() {
+@@ -924,8 +969,10 @@ class PosixCondition<Thread> : public PosixConditionBase {
+     --suspend_count_;
+     if (suspend_count_ == 0 && state_ == State::kSuspended) {
+       state_ = State::kRunning;
++#if !REX_PLATFORM_WEB
+       // Async-signal-safe wakeup for WaitSuspended() from signal handler path.
+       sem_post(suspend_sem_ptr());
++#endif
+     }
+     state_signal_.notify_all();
+     return true;
+@@ -937,6 +984,12 @@ class PosixCondition<Thread> : public PosixConditionBase {
+     }
+     WaitStarted();
+     bool is_current_thread = pthread_self() == thread_;
++#if REX_PLATFORM_WEB
++    if (!is_current_thread) {
++      // Remotely suspending a running worker requires a guest safe point.
++      return false;
++    }
++#endif
+     {
+       std::unique_lock<std::mutex> lock(state_mutex_);
+       if (out_previous_suspend_count) {
+@@ -951,8 +1004,12 @@ class PosixCondition<Thread> : public PosixConditionBase {
+       return true;
+     }
+
++#if REX_PLATFORM_WEB
++    return false;
++#else
+     int result = pthread_kill(thread_, GetSystemSignal(SignalType::kThreadSuspend));
+     return result == 0;
++#endif
+   }
+
+   void Terminate(int exit_code) {
+@@ -1000,12 +1057,17 @@ class PosixCondition<Thread> : public PosixConditionBase {
+     state_signal_.wait(lock, [this] { return state_ != State::kUninitialized; });
+   }
+
+-  /// Uses sem_wait because it may be called from signal handler context.
+   void WaitSuspended() {
++#if REX_PLATFORM_WEB
++    std::unique_lock<std::mutex> lock(state_mutex_);
++    state_signal_.wait(lock, [this] { return suspend_count_ == 0; });
++#else
++    // This may be called from signal handler context.
+     int ret;
+     do {
+       ret = sem_wait(suspend_sem_ptr());
+     } while (ret == -1 && errno == EINTR);
++#endif
+   }
+
+   void* native_handle() const override { return reinterpret_cast<void*>(thread_); }
+@@ -1022,11 +1084,18 @@ class PosixCondition<Thread> : public PosixConditionBase {
+       sem_close(suspend_sem_);
+       suspend_sem_ = SEM_FAILED;
+     }
+-#else
++#elif !REX_PLATFORM_WEB
+     sem_destroy(&suspend_sem_);
+ #endif
+   }
+   pthread_t thread_;
++#if REX_PLATFORM_WEB
++  uint32_t system_id_ = 0;
++  // Browser workers have no native affinity or scheduler priority controls.
++  std::atomic<int> priority_{0};
++  std::atomic<uint64_t> affinity_{std::numeric_limits<uint64_t>::max()};
++  std::string web_name_;
++#endif
+   bool signaled_;
+   int exit_code_;
+   State state_;             // Protected by state_mutex_
+@@ -1034,7 +1103,7 @@ class PosixCondition<Thread> : public PosixConditionBase {
+ #if defined(__APPLE__)
+   sem_t* suspend_sem_ = SEM_FAILED;
+   sem_t* suspend_sem_ptr() { return suspend_sem_; }
+-#else
++#elif !REX_PLATFORM_WEB
+   sem_t suspend_sem_;
+   sem_t* suspend_sem_ptr() { return &suspend_sem_; }
+ #endif
+@@ -1419,6 +1488,9 @@ void* PosixCondition<Thread>::ThreadStartRoutine(void* parameter) {
+   current_thread_condition_ = &thread->handle_;
+   {
+     std::unique_lock<std::mutex> lock(thread->handle_.state_mutex_);
++#if REX_PLATFORM_WEB
++    thread->handle_.system_id_ = current_thread_system_id();
++#endif
+     thread->handle_.state_ = create_suspended ? State::kSuspended : State::kRunning;
+     // Arm the suspend counter in the SAME critical section that publishes the
+     // started state. Resume() only waits for state_ != kUninitialized, so if it
+@@ -1458,10 +1530,12 @@ void* PosixCondition<Thread>::ThreadStartRoutine(void* parameter) {
+
+ std::unique_ptr<Thread> Thread::Create(CreationParameters params,
+                                        std::function<void()> start_routine) {
++#if !REX_PLATFORM_WEB
+   install_signal_handler(SignalType::kThreadSuspend);
+   install_signal_handler(SignalType::kThreadUserCallback);
+ #if REX_PLATFORM_ANDROID
+   install_signal_handler(SignalType::kThreadTerminate);
++#endif
+ #endif
+   auto thread = std::make_unique<PosixThread>();
+   if (!thread->Initialize(params, std::move(start_routine)))
+@@ -1477,10 +1551,12 @@ Thread* Thread::GetCurrentThread() {
+
+   // Threads not created by Thread::Create (typically main thread) still need
+   // process-wide signal handlers used by suspend/APC machinery.
++#if !REX_PLATFORM_WEB
+   install_signal_handler(SignalType::kThreadSuspend);
+   install_signal_handler(SignalType::kThreadUserCallback);
+ #if REX_PLATFORM_ANDROID
+   install_signal_handler(SignalType::kThreadTerminate);
++#endif
+ #endif
+
+   // Should take this route only for threads not created by Thread::Create.
+@@ -1509,7 +1585,11 @@ void Thread::Exit(int exit_code) {
+ }
+
+ void set_current_thread_name(const std::string_view name) {
+-#if defined(__APPLE__)
++#if REX_PLATFORM_WEB
++  if (current_thread_) {
++    current_thread_->set_name(std::string(name));
++  }
++#elif defined(__APPLE__)
+   pthread_setname_np(std::string(name).c_str());
+ #else
+   pthread_setname_np(pthread_self(), std::string(name).c_str());
+@@ -1521,6 +1601,7 @@ void set_current_thread_name(const std::string_view name) {
+ #endif
+ }
+
++#if !REX_PLATFORM_WEB
+ static void signal_handler(int signal, siginfo_t* /*info*/, void* /*context*/) {
+   switch (GetSystemSignalType(signal)) {
+     case SignalType::kThreadSuspend: {
+@@ -1543,4 +1624,6 @@ static void signal_handler(int signal, siginfo_t* /*info*/, void* /*context*/) {
+   }
+ }
+
++#endif
++
+ }  // namespace rex::thread
 diff --git a/src/ui/CMakeLists.txt b/src/ui/CMakeLists.txt
 index 5bd3dc5..efdcd97 100644
 --- a/src/ui/CMakeLists.txt
