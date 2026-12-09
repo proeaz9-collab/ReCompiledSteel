@@ -2249,6 +2249,9 @@ uint32_t Backend::UploadDecoded(uint32_t phys, const DecodedTexture& full, bool 
   // every new texture - the WRB arena's animated boards, each frame - stall
   // recording until the GPU had finished the previous frame (Nova: ~5 ms of
   // GPU idle a frame).
+  // On Metal the argument buffer is shared by overlapping submissions.
+  // Finish the previous frame before changing it during texture streaming.
+  if (options_.metal_layer != nullptr) WaitFlight();
   vkUpdateDescriptorSets(device_, 1, &write, 0, nullptr);
 
   if (volume) return index;
@@ -3220,8 +3223,12 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
       const uint32_t need_h = std::min(cur_rt->height, (vp_y + vp_h + 31u) & ~31u);
       cur_rt->used_w = std::max(cur_rt->used_w, need_w);
       cur_rt->used_h = std::max(cur_rt->used_h, need_h);
-      pass_area_w = options_.full_render_area ? cur_rt->width : cur_rt->used_w;
-      pass_area_h = options_.full_render_area ? cur_rt->height : cur_rt->used_h;
+      // A later resolve can sample the whole attachment, even if the first
+      // draw only covers a corner. Keep Metal's tile load/store area stable
+      // as the viewport changes; the scissor still follows the guest.
+      const bool full_area = options_.full_render_area || options_.metal_layer != nullptr;
+      pass_area_w = full_area ? cur_rt->width : cur_rt->used_w;
+      pass_area_h = full_area ? cur_rt->height : cur_rt->used_h;
       rendering.renderArea = {{0, 0}, {SW(pass_area_w), SH(pass_area_h)}};
     }
     rendering.layerCount = 1;
