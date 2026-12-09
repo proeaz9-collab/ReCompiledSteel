@@ -16,3 +16,28 @@ npm start
 Open http://localhost:8080. On a public host, serve the Node application behind HTTPS at the domain root. Preserve the original HTTP Host header and forward the WebSocket upgrade on `/room`. Both players need to open the same deployment. The default listen address is `0.0.0.0:8080`. Set `HOST` or `PORT` to override it.
 
 `npm test` checks invite joining, the two-player limit, disconnect cleanup, and static routes.
+
+## WebAssembly runtime work
+
+`runtime/guest_memory.cpp` implements a paged guest address space for the
+ReXGlue memory layout. The executable's two virtual ranges and the physical
+GPU/CPU views share pages. The implementation supports checked, big-endian
+scalar reads and writes, including page crossings.
+
+Build the standalone smoke test with Emscripten 4.0.10 and Node.js:
+
+```sh
+runtime/build-smoke-test.sh
+```
+
+The command verifies the Wasm module in Node. To run the same check in a
+browser, serve `runtime/build` over HTTP and open `guest_memory_test.html`.
+This target uses synthetic inputs. It does not require an Xbox executable or
+contain game code, shaders, or assets.
+
+The memory backend is independent of ReXGlue for now. The upstream SDK's
+`rex::memory::Memory` and generated code still assume contiguous native
+memory mappings. Integration requires updating scalar, SIMD and raw-pointer
+accesses, implementing the guest allocator and MMIO, and adapting the SDK's
+host platform and threading. A runnable game additionally needs a browser
+graphics backend and browser netplay.

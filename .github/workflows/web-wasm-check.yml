@@ -1,0 +1,36 @@
+name: Browser WebAssembly check
+
+on:
+  push:
+    branches: [browser]
+    paths:
+      - 'web/runtime/**'
+      - '.github/workflows/web-wasm-check.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  guest-memory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install Emscripten 4.0.10
+        run: |
+          git clone --depth 1 --branch 4.0.10 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install 4.0.10
+          "$RUNNER_TEMP/emsdk/emsdk" activate 4.0.10
+      - name: Build and run the WebAssembly smoke test
+        run: |
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          web/runtime/build-smoke-test.sh "$RUNNER_TEMP/guest-memory"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: guest-memory-smoke-test
+          path: ${{ runner.temp }}/guest-memory
+          if-no-files-found: error
