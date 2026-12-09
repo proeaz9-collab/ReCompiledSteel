@@ -98,6 +98,19 @@ XenosRecomp header to compile the synthetic test shaders. Serve the output
 directory over localhost or HTTPS and open `smoke.html` to check pixel
 output from the translated vertex and fragment shaders in WebGPU.
 
-This translator has been checked with synthetic shaders using the real
-prelude. The game's full shader library and a browser draw replay pipeline
-still need validation and integration.
+Generate a local cache from the extracted game and Title Update:
+
+```sh
+python3 graphics/shaders/build-cache.py \
+  --game /path/to/work/game --tu /path/to/work/tu \
+  --xenosrecomp /path/to/XenosRecomp/build/XenosRecomp \
+  --prelude /path/to/XenosRecomp/XenosRecomp/shader_common.h \
+  --out graphics/build/game-shaders
+```
+
+The builder writes `index.json` with the container hashes, bindings,
+and translation failures. Keep the output with the local game files.
+Chromium WebGPU accepted all 406 shader modules from the game and
+Title Update 3. Linking the game's vertex and fragment pairs, binding
+textures and constants for each draw, and rendering gameplay still
+require a browser draw replay pipeline.
