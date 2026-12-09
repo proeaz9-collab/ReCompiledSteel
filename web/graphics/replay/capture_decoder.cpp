@@ -29,6 +29,14 @@ struct Stream {
     uint32_t stride;
 };
 
+struct CommandPacket {
+    uint32_t type;
+    uint32_t guest_address;
+    Range data;
+};
+static_assert(sizeof(CommandPacket) == 4 * sizeof(uint32_t));
+static_assert(sizeof(ResolveRecord) == 9 * sizeof(uint32_t));
+
 // Fixed wasm32 ABI for one normalized draw, in little-endian u32 words.
 struct DrawPacket {
     uint32_t primitive;
@@ -39,11 +47,18 @@ struct DrawPacket {
     uint32_t viewport[4];
     uint32_t vs_container[2];
     uint32_t ps_container[2];
+    Range vertex_constants;
+    Range fragment_constants;
+    Range boolean_constants;
+    Range texture_ids;
+    Range texture_formats;
+    Range texture_hashes;
 };
-static_assert(sizeof(void*) == 4 && sizeof(DrawPacket) == 25 * sizeof(uint32_t));
+static_assert(sizeof(void*) == 4 && sizeof(DrawPacket) == 37 * sizeof(uint32_t));
 
 FrameData frame;
 DrawPacket packet;
+CommandPacket command_packet;
 std::array<std::vector<uint8_t>, kVertexStreamSlots> vertices;
 std::vector<uint8_t> indices;
 std::string error;
@@ -79,9 +94,22 @@ Range Bytes(const std::vector<uint8_t>& data) {
     return {reinterpret_cast<uint32_t>(data.data()), static_cast<uint32_t>(data.size())};
 }
 
+template <typename T>
+Range RecordBytes(const T& data) {
+    return {reinterpret_cast<uint32_t>(&data), sizeof(data)};
+}
+
 bool Fail(const char* text) {
     error = text;
     return false;
+}
+
+bool CaptureBank(uint32_t offset, uint32_t size, Range& result) {
+    if (offset == kInvalidPayloadOffset) return true;
+    const auto* bytes = Payload(offset, size);
+    if (!bytes) return Fail("Truncated draw constant snapshot");
+    result = {reinterpret_cast<uint32_t>(bytes), size};
+    return true;
 }
 
 bool DecodeVertices(const DrawRecord& draw, uint32_t& max_vertices) {
@@ -178,7 +206,50 @@ bool rs_load_capture(const uint8_t* bytes, unsigned size) {
 
 EMSCRIPTEN_KEEPALIVE uint32_t rs_capture_draw_count() { return static_cast<uint32_t>(frame.draws.size()); }
 EMSCRIPTEN_KEEPALIVE uint32_t rs_capture_command_count() { return static_cast<uint32_t>(frame.commands.size()); }
+EMSCRIPTEN_KEEPALIVE uint32_t rs_capture_resolve_count() { return static_cast<uint32_t>(frame.resolves.size()); }
+EMSCRIPTEN_KEEPALIVE uint32_t rs_capture_front_buffer() { return frame.front_buffer_phys; }
 EMSCRIPTEN_KEEPALIVE const char* rs_capture_error() { return error.c_str(); }
+
+EMSCRIPTEN_KEEPALIVE
+const CommandPacket* rs_capture_command(uint32_t i) {
+    if (i >= frame.commands.size()) {
+        Fail("Command index out of range");
+        return nullptr;
+    }
+    const auto& command = frame.commands[i];
+    const auto& blob = frame.command_blob;
+    if (command.blob_offset > blob.size() || command.byte_count > blob.size() - command.blob_offset) {
+        Fail("Truncated command snapshot");
+        return nullptr;
+    }
+    const uint32_t address = command.byte_count
+        ? reinterpret_cast<uint32_t>(blob.data() + command.blob_offset)
+        : 0;
+    command_packet = {command.type, command.guest_address, {address, command.byte_count}};
+    return &command_packet;
+}
+
+EMSCRIPTEN_KEEPALIVE
+const ResolveRecord* rs_capture_resolve(uint32_t i) {
+    if (i >= frame.resolves.size() || frame.resolves[i].command_index >= frame.commands.size()) {
+        Fail("Resolve references an invalid command");
+        return nullptr;
+    }
+    return &frame.resolves[i];
+}
+
+EMSCRIPTEN_KEEPALIVE
+uint32_t rs_capture_draw_origin(uint32_t i) {
+    if (i >= frame.draws.size()) return 0;
+    const auto& draw = frame.draws[i];
+    switch (draw.kind) {
+    case DrawKind::kIndexed:
+        return draw.dispatch_caller == 0x821B1EF4u ? 2 : 1;
+    case DrawKind::kInline:
+        return draw.dispatch_caller == 0x821B1E94u ? 4 : 3;
+    }
+    return 0;
+}
 
 EMSCRIPTEN_KEEPALIVE
 const DrawPacket* rs_capture_geometry(uint32_t i) {
@@ -208,6 +279,12 @@ const DrawPacket* rs_capture_geometry(uint32_t i) {
     packet.vs_container[1] = static_cast<uint32_t>(draw.vs_container >> 32);
     packet.ps_container[0] = static_cast<uint32_t>(draw.ps_container);
     packet.ps_container[1] = static_cast<uint32_t>(draw.ps_container >> 32);
+    if (!CaptureBank(draw.vs_bank_offset, 4096, packet.vertex_constants) ||
+        !CaptureBank(draw.ps_bank_offset, 4096, packet.fragment_constants) ||
+        !CaptureBank(draw.bool_bank_offset, 32, packet.boolean_constants)) return nullptr;
+    packet.texture_ids = RecordBytes(draw.textures);
+    packet.texture_formats = RecordBytes(draw.texture_fmt);
+    packet.texture_hashes = RecordBytes(draw.texture_hash);
     uint32_t available_vertices;
     if (!DecodeVertices(draw, available_vertices) || !DecodeIndices(draw, available_vertices)) return nullptr;
     return &packet;

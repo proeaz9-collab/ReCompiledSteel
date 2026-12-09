@@ -10,5 +10,8 @@
   },
   "dependencies": {
     "ws": "^8.21.0"
+  },
+  "devDependencies": {
+    "@zip.js/zip.js": "2.25.1"
   }
 }

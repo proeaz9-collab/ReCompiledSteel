@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="data:,">
+  <title>ReCompiled Steel — підготовка файлів</title>
+</head>
+<body>
+  <main>
+    <h1>Підготовка файлів Real Steel</h1>
+    <p>Вибери копію гри й Title Update 3. Підтримуються ZIP-архіви з одним пакетом і пакети Xbox 360. Файли залишаються в браузері.</p>
+    <form>
+      <p><label>Пакет гри <input type="file" name="game" required></label></p>
+      <p><label>Пакет оновлення TU3 <input type="file" name="update" required></label></p>
+      <button>Підготувати файли</button>
+    </form>
+    <p><output aria-live="polite"></output></p>
+    <progress max="1" value="0" aria-label="Підготовка файлів" hidden></progress>
+  </main>
+  <script type="module" src="./setup.mjs"></script>
+</body>
+</html>

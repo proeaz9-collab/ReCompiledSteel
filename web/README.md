@@ -17,12 +17,45 @@ Open http://localhost:8080. On a public host, serve the Node application behind 
 
 `npm test` checks invite joining, the two-player limit, disconnect cleanup, and static routes.
 
+## Packaging the browser diagnostics
+
+With Node.js 22 or newer and Emscripten 4.0.10 on the PATH, run these
+commands from `web/`:
+
+```sh
+npm ci
+./build-diagnostics.sh
+```
+
+The archive in `build/recompiled-steel-browser-diagnostics.tar.gz`
+contains the lobby, local package importer, WebGPU replay diagnostic
+and launch instructions. The script takes an optional archive path.
+
+## Preparing local game packages
+
+The browser setup diagnostic builds the same STFS installer used on iPadOS
+with Emscripten 4.0.10:
+
+```sh
+npm ci
+setup/build.sh
+python3 -m http.server 3000 --directory setup/build
+```
+
+Open http://localhost:3000 and select the base game and Title Update 3.
+Each file can be a raw STFS package or a ZIP archive containing a single
+package. A Web Worker reads the ZIP locally, mounts the STFS packages
+read-only and extracts them to a temporary WebAssembly filesystem. The page
+reports the sizes of `default.xex` and `default.xexp` and releases the worker.
+This diagnostic verifies package preparation ahead of runtime integration.
+
 ## WebAssembly runtime work
 
 `runtime/guest_memory.cpp` implements a paged guest address space for the
 ReXGlue memory layout. The executable's two virtual ranges and the physical
-GPU/CPU views share pages. The implementation supports checked, big-endian
-scalar reads and writes, including page crossings.
+GPU/CPU views share pages. It supports checked, big-endian scalar access
+and raw block copies, including page crossings. A block copy validates
+the entire guest range before writing to the destination.
 
 Build the standalone smoke test with Emscripten 4.0.10 and Node.js:
 
@@ -111,9 +144,8 @@ python3 graphics/shaders/build-cache.py \
 The builder writes `index.json` with the container hashes, bindings,
 and translation failures. Keep the output with the local game files.
 Chromium WebGPU accepted all 406 shader modules from the game and
-Title Update 3. Linking the game's vertex and fragment pairs, binding
-textures and constants for each draw, and rendering gameplay still
-require a browser draw replay pipeline.
+Title Update 3. The capture replay pipeline can bind shaders, textures and
+constants for individual draws given a shader pair and vertex layout.
 
 ## Replaying frame geometry
 
@@ -129,6 +161,25 @@ graphics/replay/build-smoke-test.sh
 
 The script verifies a synthetic RSCP capture in Node. Serve
 `graphics/replay/build` over localhost or HTTPS and open `smoke.html`
-to check a draw's pixels in WebGPU. Full frame replay still needs the
-game's vertex layout and per-draw state, texture and constant bindings,
-and render target switching.
+to check a shaded pixel after two WebGPU passes. The fixture uses a
+captured texture identity and per-draw vertex, fragment and boolean
+constants. The second pass samples a copy of the first pass's output.
+
+`createCaptureReader().renderOperations()` emits render-target changes,
+viewport and clear commands, draw indices and resolve records in capture
+order. It pairs the draw records with dispatcher and callback commands.
+This sequence supports replay diagnostics. The renderer still needs the
+vertex formats, pipeline state and attachment mappings for an actual frame.
+
+`graphics/replay/draw.mjs` builds a WebGPU pipeline from the binding
+manifests produced by the shader translator. Supply the shader modules,
+vertex layout and render pipeline state to `createCapturePipeline`.
+Its `upload` method takes the decoded draw and a synchronous
+`resolveTexture` callback that maps the captured texture ID and hash to
+a `GPUTextureView`. Upload before decoding the next draw and keep its
+buffers until the commands using them have been submitted. The caller
+owns the textures and provides any shader-specific shared constants.
+
+This path requires per-draw constant snapshots. Full-frame replay still
+needs automatic vertex layouts, pipeline state, render target switching,
+and a fallback when snapshots are missing.

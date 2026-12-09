@@ -12,5 +12,5 @@ mkdir -p -- "$output_dir"
     -I "$root/tools/replayer" "$root/tools/replayer/capture_format.cpp" "$script_dir/capture_decoder.cpp" \
     -o "$output_dir/capture_decoder.mjs"
 
-cp -- "$script_dir/"{capture.mjs,smoke.html,smoke.mjs,fixture.mjs} "$output_dir/"
+cp -- "$script_dir/"{capture.mjs,draw.mjs,smoke.html,smoke.mjs,fixture.mjs} "$output_dir/"
 node "$output_dir/smoke.mjs"

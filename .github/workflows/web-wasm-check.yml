@@ -6,8 +6,16 @@ on:
     paths:
       - 'web/runtime/**'
       - 'web/graphics/**'
+      - 'web/setup/**'
+      - 'web/build-diagnostics.sh'
+      - 'web/diagnostics-readme.md'
+      - 'web/package*.json'
+      - 'web/public/**'
+      - 'web/server*.mjs'
       - 'tools/replayer/capture_format.*'
       - 'tools/replayer/texture_decode.*'
+      - 'tools/setup/install.*'
+      - 'tools/setup/stfs.*'
       - 'thirdparty/XenosRecomp-realsteel.patch'
       - '.github/workflows/web-wasm-check.yml'
   workflow_dispatch:
@@ -24,11 +32,24 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
       - name: Install Emscripten 4.0.10
         run: |
           git clone --depth 1 --branch 4.0.10 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
           "$RUNNER_TEMP/emsdk/emsdk" install 4.0.10
           "$RUNNER_TEMP/emsdk/emsdk" activate 4.0.10
+      - name: Build the browser diagnostics bundle and test the lobby
+        run: |
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          npm --prefix web ci
+          npm --prefix web test
+          web/build-diagnostics.sh "$RUNNER_TEMP/recompiled-steel-browser-diagnostics.tar.gz"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recompiled-steel-browser-diagnostics
+          path: ${{ runner.temp }}/recompiled-steel-browser-diagnostics.tar.gz
+          if-no-files-found: error
       - name: Build and run the WebAssembly smoke test
         run: |
           source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
@@ -42,6 +63,22 @@ jobs:
           git -C "$RUNNER_TEMP/rexglue" submodule update --init --depth 1 thirdparty/simde
           source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
           web/runtime/check-codegen.sh "$RUNNER_TEMP/rexglue" "$RUNNER_TEMP/guest-memory"
+      - name: Test guest memory and ReXGlue code generation in wasm64
+        run: |
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          cat > "$RUNNER_TEMP/emxx-memory64" <<'EOF'
+          #!/usr/bin/env bash
+          exec em++ -sMEMORY64=1 "$@"
+          EOF
+          chmod +x "$RUNNER_TEMP/emxx-memory64"
+          export EMXX="$RUNNER_TEMP/emxx-memory64"
+          web/runtime/build-smoke-test.sh "$RUNNER_TEMP/guest-memory64"
+          web/runtime/check-codegen.sh "$RUNNER_TEMP/rexglue" "$RUNNER_TEMP/guest-memory64"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: guest-memory64-smoke-test
+          path: ${{ runner.temp }}/guest-memory64
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: guest-memory-smoke-test
@@ -90,4 +127,55 @@ jobs:
         with:
           name: capture-replay-smoke-test
           path: ${{ runner.temp }}/replay
+          if-no-files-found: error
+  sdk-wasm64:
+    name: ReXGlue SDK wasm64 compatibility
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install Emscripten and check out ReXGlue
+        run: |
+          git clone --depth 1 --branch 4.0.10 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install 4.0.10
+          "$RUNNER_TEMP/emsdk/emsdk" activate 4.0.10
+          git init -q "$RUNNER_TEMP/rexglue"
+          git -C "$RUNNER_TEMP/rexglue" fetch --depth=1 \
+            https://github.com/rexglue/rexglue-sdk.git 509ed5bffcffefbdf77ad7132db8dbc2dd570b32
+          git -C "$RUNNER_TEMP/rexglue" checkout -q --detach FETCH_HEAD
+          git -C "$RUNNER_TEMP/rexglue" submodule update --init --depth 1 --jobs 8 \
+            thirdparty/FFmpeg thirdparty/cli11 thirdparty/fmt thirdparty/glslang thirdparty/imgui \
+            thirdparty/inja thirdparty/libmspack thirdparty/o1heap thirdparty/sdl3 thirdparty/simde \
+            thirdparty/spdlog thirdparty/spirv-headers thirdparty/spirv-tools thirdparty/tomlplusplus \
+            thirdparty/utfcpp thirdparty/vulkan-headers thirdparty/vulkan-memory-allocator thirdparty/xxHash
+      - name: Attempt to build the SDK runtime in wasm64
+        id: runtime
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          mkdir -p "$RUNNER_TEMP/sdk-probe"
+          cat > "$RUNNER_TEMP/sdk-probe/CMakeLists.txt" <<'EOF'
+          cmake_minimum_required(VERSION 3.25)
+          project(RexWasmProbe LANGUAGES C CXX)
+          add_subdirectory("${REXSDK_DIR}" rexglue)
+          EOF
+          {
+            emcmake cmake -S "$RUNNER_TEMP/sdk-probe" -B "$RUNNER_TEMP/sdk-build" -G Ninja \
+              -DCMAKE_BUILD_TYPE=Release -DREXGLUE_ENABLE_TRACY=OFF \
+              -DREXSDK_DIR="$RUNNER_TEMP/rexglue" -DEMSCRIPTEN_SYSTEM_PROCESSOR=wasm64 \
+              -DCMAKE_C_FLAGS=-sMEMORY64=1 -DCMAKE_CXX_FLAGS=-sMEMORY64=1 &&
+            cmake --build "$RUNNER_TEMP/sdk-build" --target rexruntime --parallel 4
+          } 2>&1 | tee "$RUNNER_TEMP/rexglue-wasm64.log"
+      - name: Report SDK probe outcome
+        if: always() && steps.runtime.outcome != 'skipped'
+        run: |
+          echo "ReXGlue wasm64 runtime build: ${{ steps.runtime.outcome }}" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.runtime.outcome != 'skipped'
+        with:
+          name: rexglue-wasm64-sdk-log
+          path: ${{ runner.temp }}/rexglue-wasm64.log
           if-no-files-found: error

@@ -2,9 +2,11 @@
 
 #include <array>
 #include <bit>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <span>
 #include <type_traits>
 
 namespace realsteel::web {
@@ -14,6 +16,12 @@ namespace realsteel::web {
 class alignas(32) GuestMemory {
 public:
     bool Map(uint32_t guest_address, uint64_t size);
+
+    // Copy raw bytes across guest pages without changing byte order.
+    // Host buffers must not overlap guest memory. An invalid guest range
+    // leaves the destination untouched.
+    bool ReadBytes(uint32_t address, std::span<uint8_t> output) const;
+    bool WriteBytes(uint32_t address, std::span<const uint8_t> input);
 
     uint8_t* MappedPointer(uint32_t address, unsigned size) {
         return Contiguous(address, size);
@@ -87,6 +95,10 @@ private:
     }
 
     static uint32_t Canonical(uint32_t guest_address);
+    static unsigned PageRemaining(uint32_t address) {
+        return kPageSize - (address & kPageMask);
+    }
+    bool IsMapped(uint32_t address, std::size_t size) const;
     void MapPage(uint32_t canonical);
     const uint8_t* Contiguous(uint32_t address, unsigned size) const;
     uint8_t* Contiguous(uint32_t address, unsigned size) {

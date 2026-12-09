@@ -44,7 +44,9 @@ inline uint8_t* PinGuest(uint8_t* base, uint32_t address, unsigned size) {
 inline std::string ReadGuestString(uint8_t* base, uint32_t address, unsigned size) {
     if (size > (uint64_t{1} << 32) - address) MemoryFault("string wraps address space", address, size);
     std::string text(size, '\0');
-    for (unsigned i = 0; i < size; ++i) text[i] = static_cast<char>(LoadGuest<uint8_t>(base, address + i));
+    if (!CodegenMemory(base).ReadBytes(address, {reinterpret_cast<uint8_t*>(text.data()), size})) {
+        MemoryFault("unmapped string read", address, size);
+    }
     return text;
 }
 

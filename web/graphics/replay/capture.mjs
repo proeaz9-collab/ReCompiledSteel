@@ -3,10 +3,17 @@ import createDecoder from './capture_decoder.mjs'
 const maxFrameBytes = 128 * 1024 * 1024
 const topologies = { 4: 'triangle-list', 6: 'triangle-strip' }
 const indexFormats = { 2: 'uint16', 4: 'uint32' }
+const commandTypes = { drawIndexed: 15, drawInline: 18, viewport: 33, target: 39, clear: 52, resolve: 53, callback: 56 }
+const drawOrigins = [null, 'indexed', 'indexed', 'inline', 'inline']
 
 export async function createCaptureReader() {
   const decoder = await createDecoder()
   const error = () => new Error(decoder.UTF8ToString(decoder._rs_capture_error()))
+  function words(pointer, count) {
+    if (!pointer) throw error()
+    const view = new DataView(decoder.HEAPU8.buffer, pointer, count * 4)
+    return Array.from({ length: count }, (_, index) => view.getUint32(index * 4, true))
+  }
   return {
     load(bytes) {
       if (!(bytes instanceof Uint8Array) || bytes.length > maxFrameBytes) {
@@ -20,9 +27,79 @@ export async function createCaptureReader() {
         return {
           drawCount: decoder._rs_capture_draw_count(),
           commandCount: decoder._rs_capture_command_count(),
+          resolveCount: decoder._rs_capture_resolve_count(),
+          frontBuffer: decoder._rs_capture_front_buffer() >>> 0,
         }
       } finally {
         decoder._free(pointer)
+      }
+    },
+    // Draw entries refer to geometry() by index. Render-target and clear
+    // entries preserve their positions relative to resolves and draws.
+    *renderOperations() {
+      const draws = { indexed: [], inline: [] }
+      for (let index = 0; index < decoder._rs_capture_draw_count(); index++) {
+        const origin = decoder._rs_capture_draw_origin(index)
+        if (!origin) throw new Error('Invalid draw kind')
+        draws[drawOrigins[origin]].push({ index, dispatched: origin % 2 === 0 })
+      }
+      const cursor = { indexed: 0, inline: 0 }
+      const resolves = new Map()
+      for (let index = 0; index < decoder._rs_capture_resolve_count(); index++) {
+        const [command, texture, physical, ...fetch] = words(decoder._rs_capture_resolve(index), 9)
+        const entries = resolves.get(command) ?? []
+        entries.push({ type: 'resolve', command, texture, physical, fetch })
+        resolves.set(command, entries)
+      }
+      for (let index = 0; index < decoder._rs_capture_command_count(); index++) {
+        const [type, , address, length] = words(decoder._rs_capture_command(index), 4)
+        const data = new DataView(decoder.HEAPU8.buffer, address, length)
+        switch (type) {
+          case commandTypes.target:
+            yield { type: 'target', key: length >= 20 ? data.getUint32(16) : null }
+            break
+          case commandTypes.viewport:
+            if (length >= 32) {
+              yield { type: 'viewport', rect: [16, 20, 24, 28].map(offset => data.getUint32(offset)) }
+            }
+            break
+          case commandTypes.clear:
+            yield { type: 'clear', flags: length >= 32 ? data.getUint32(24) : 0x3f,
+              argb: length >= 32 ? data.getUint32(28) : 0 }
+            break
+          case commandTypes.resolve:
+            yield { type: 'endPass' }
+            break
+          case commandTypes.drawIndexed:
+          case commandTypes.drawInline: {
+            const kind = type === commandTypes.drawIndexed ? 'indexed' : 'inline'
+            let draw
+            while ((draw = draws[kind][cursor[kind]])) {
+              cursor[kind]++
+              yield { type: 'draw', index: draw.index }
+              if (draw.dispatched) break
+            }
+            break
+          }
+          case commandTypes.callback: {
+            const indexed = draws.indexed[cursor.indexed]
+            const inline = draws.inline[cursor.inline]
+            const firstIndexed = indexed && !indexed.dispatched
+            const firstInline = inline && !inline.dispatched
+            if (firstIndexed && (!firstInline || indexed.index < inline.index)) {
+              cursor.indexed++
+              yield { type: 'draw', index: indexed.index }
+            } else if (firstInline) {
+              cursor.inline++
+              yield { type: 'draw', index: inline.index }
+            }
+            break
+          }
+        }
+        yield* resolves.get(index) ?? []
+      }
+      if (cursor.indexed !== draws.indexed.length || cursor.inline !== draws.inline.length) {
+        throw new Error('Capture has draws without matching commands')
       }
     },
     // Buffer views refer to WASM scratch data until the next geometry or
@@ -34,7 +111,7 @@ export async function createCaptureReader() {
       const pointer = decoder._rs_capture_geometry(drawIndex)
       if (!pointer) throw error()
       const heap = decoder.HEAPU8
-      const packet = new DataView(heap.buffer, pointer, 25 * 4)
+      const packet = new DataView(heap.buffer, pointer, 37 * 4)
       const word = index => packet.getUint32(index * 4, true)
       const range = index => heap.subarray(word(index), word(index) + word(index + 1))
       const streams = []
@@ -42,6 +119,16 @@ export async function createCaptureReader() {
         const offset = 5 + slot * 3
         if (word(offset + 1)) streams.push({ slot, data: range(offset), stride: word(offset + 2) })
       }
+      const bank = index => word(index + 1) ? range(index) : null
+      const view = index => new DataView(heap.buffer, word(index), word(index + 1))
+      const ids = view(31)
+      const formats = view(33)
+      const hashes = view(35)
+      const textures = Array.from({ length: ids.byteLength / 4 }, (_, slot) => ({
+        id: ids.getUint32(slot * 4, true),
+        format: formats.getUint32(slot * 4, true),
+        hash: hashes.getBigUint64(slot * 8, true),
+      }))
       return {
         topology: topologies[word(0)],
         count: word(1),
@@ -51,26 +138,34 @@ export async function createCaptureReader() {
         viewport: [word(17), word(18), word(19), word(20)],
         vertexShader: packet.getBigUint64(21 * 4, true),
         fragmentShader: packet.getBigUint64(23 * 4, true),
+        constants: { vertex: bank(25), fragment: bank(27), boolean: bank(29) },
+        textures,
       }
     },
   }
 }
 
-function upload(device, data, usage) {
+export function uploadCaptureBuffer(device, data, usage) {
   const buffer = device.createBuffer({
     size: Math.ceil(data.byteLength / 4) * 4, usage, mappedAtCreation: true,
   })
-  new Uint8Array(buffer.getMappedRange()).set(data)
+  new Uint8Array(buffer.getMappedRange()).set(new Uint8Array(data.buffer, data.byteOffset, data.byteLength))
   buffer.unmap()
   return buffer
 }
 
 export function uploadCaptureGeometry(device, draw) {
-  const streams = draw.streams.map(stream => ({
-    slot: stream.slot,
-    buffer: upload(device, stream.data, GPUBufferUsage.VERTEX),
-  }))
-  const indices = draw.indices ? upload(device, draw.indices, GPUBufferUsage.INDEX) : null
+  const streams = []
+  let indices
+  try {
+    for (const stream of draw.streams) {
+      streams.push({ slot: stream.slot, buffer: uploadCaptureBuffer(device, stream.data, GPUBufferUsage.VERTEX) })
+    }
+    if (draw.indices) indices = uploadCaptureBuffer(device, draw.indices, GPUBufferUsage.INDEX)
+  } catch (error) {
+    for (const stream of streams) stream.buffer.destroy()
+    throw error
+  }
   return {
     draw(pass) {
       for (const stream of streams) pass.setVertexBuffer(stream.slot, stream.buffer)
