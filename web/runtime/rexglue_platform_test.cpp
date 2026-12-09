@@ -46,7 +46,9 @@ int main() {
     assert(abs(host - system_clock::now()) < seconds(5));
 
     int32_t shared_counter = 0;
+    Fiber* worker_root = nullptr;
     std::thread worker([&] {
+        worker_root = Fiber::ConvertCurrentThread();
         for (int i = 0; i < 1000; ++i) rex::thread::atomic_inc(&shared_counter);
     });
     for (int i = 0; i < 1000; ++i) rex::thread::atomic_inc(&shared_counter);
@@ -56,6 +58,8 @@ int main() {
     assert(shared_counter == 1);
 
     FiberTest test{Fiber::ConvertCurrentThread()};
+    worker_root->Destroy();
+    assert(Fiber::Current() == test.main);
     auto* fiber = Fiber::Create(256 * 1024, RunFiber, &test);
     assert(fiber);
     Fiber::SwitchTo(fiber);

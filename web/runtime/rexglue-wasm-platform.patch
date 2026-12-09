@@ -156,10 +156,10 @@ index 00f2382..90a1c7e 100644
    int error = clock_gettime(CLOCK_MONOTONIC_RAW, &tp);
 diff --git a/src/core/fiber_web.cpp b/src/core/fiber_web.cpp
 new file mode 100644
-index 0000000..2fc4e8d
+index 0000000..98f8ddf
 --- /dev/null
 +++ b/src/core/fiber_web.cpp
-@@ -0,0 +1,73 @@
+@@ -0,0 +1,71 @@
 +// WebAssembly backend for rex::thread::Fiber.
 +
 +#include <rex/thread/fiber.h>
@@ -216,11 +216,9 @@ index 0000000..2fc4e8d
 +}
 +
 +void Fiber::Destroy() {
-+  if (is_thread_fiber_) {
-+    assert(this == tls_current_ && "Destroy the main fiber from its own context");
++  if (this == tls_current_) {
++    assert(is_thread_fiber_ && "Destroy called on the currently running fiber");
 +    tls_current_ = nullptr;
-+  } else {
-+    assert(this != tls_current_ && "Destroy called on the currently running fiber");
 +  }
 +  delete this;
 +}
