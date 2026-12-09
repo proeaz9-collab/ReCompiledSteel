@@ -77,5 +77,27 @@ The script checks a synthetic RSTX texture in Node. Serve
 `graphics/build` from localhost or HTTPS and open `smoke.html` to check that
 the same texture reaches the WebGPU canvas with the expected colors and
 orientation. This covers texture decode and final presentation. Replaying
-the game's 3D draw calls, translating its shaders to WGSL, and synchronizing
-fights are still required.
+the game's 3D draw calls and synchronizing fights are still required.
+
+## Translating Xenos shaders to WGSL
+
+The browser translator accepts HLSL from the repository's patched
+XenosRecomp in single-file mode, with its Real Steel prelude included.
+It replaces the Vulkan descriptor heaps with fixed bindings for the slots
+used by each shader. It supports 2D, volume, and cube sampling plus 2D
+texture weights. It passes constant data through a uniform block and a
+read-only storage buffer. It produces both WGSL and a JSON binding manifest.
+
+```sh
+python3 graphics/shaders/translate.py shader.hlsl shader.wgsl
+```
+
+The build uses DXC 1.8.2505.1 and Naga (naga-wasi-cli 0.1.0). Use
+`graphics/shaders/check-shaders.sh /path/to/shader_common.h` with the patched
+XenosRecomp header to compile the synthetic test shaders. Serve the output
+directory over localhost or HTTPS and open `smoke.html` to check pixel
+output from the translated vertex and fragment shaders in WebGPU.
+
+This translator has been checked with synthetic shaders using the real
+prelude. The game's full shader library and a browser draw replay pipeline
+still need validation and integration.

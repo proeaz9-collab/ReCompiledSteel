@@ -7,6 +7,7 @@ on:
       - 'web/runtime/**'
       - 'web/graphics/**'
       - 'tools/replayer/texture_decode.*'
+      - 'thirdparty/XenosRecomp-realsteel.patch'
       - '.github/workflows/web-wasm-check.yml'
   workflow_dispatch:
 
@@ -53,4 +54,30 @@ jobs:
         with:
           name: webgpu-smoke-test
           path: ${{ runner.temp }}/webgpu
+          if-no-files-found: error
+      - name: Translate Xenos-style test shaders to WGSL
+        env:
+          XENOS_REF: 990d03b28a27b50277ee5d8d942e1c5f873869d1
+          DXC_ASSET: linux_dxc_2025_07_14.x86_64.tar.gz
+          DXC_SHA256: f2213da1fc99dc8778c8823078e16ba97c7f80f86a1d4520ab1adf4b462bc48c
+        run: |
+          git init -q "$RUNNER_TEMP/xenos"
+          git -C "$RUNNER_TEMP/xenos" fetch --depth=1 https://github.com/hedge-dev/XenosRecomp.git "$XENOS_REF"
+          git -C "$RUNNER_TEMP/xenos" checkout -q --detach FETCH_HEAD
+          git -C "$RUNNER_TEMP/xenos" apply --include=XenosRecomp/shader_common.h \
+            "$GITHUB_WORKSPACE/thirdparty/XenosRecomp-realsteel.patch"
+          mkdir "$RUNNER_TEMP/dxc"
+          curl --fail --silent --show-error --location \
+            "https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.8.2505.1/$DXC_ASSET" \
+            --output "$RUNNER_TEMP/dxc/$DXC_ASSET"
+          echo "$DXC_SHA256  $RUNNER_TEMP/dxc/$DXC_ASSET" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/dxc/$DXC_ASSET" -C "$RUNNER_TEMP/dxc"
+          npm install --prefix "$RUNNER_TEMP/naga" naga-wasi-cli@0.1.0
+          DXC="$RUNNER_TEMP/dxc/bin/dxc" NAGA="$RUNNER_TEMP/naga/node_modules/.bin/naga" \
+            web/graphics/shaders/check-shaders.sh "$RUNNER_TEMP/xenos/XenosRecomp/shader_common.h" \
+              "$RUNNER_TEMP/shaders"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wgsl-smoke-test
+          path: ${{ runner.temp }}/shaders
           if-no-files-found: error
