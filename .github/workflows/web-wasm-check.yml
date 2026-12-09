@@ -5,6 +5,8 @@ on:
     branches: [browser]
     paths:
       - 'web/runtime/**'
+      - 'web/graphics/**'
+      - 'tools/replayer/texture_decode.*'
       - '.github/workflows/web-wasm-check.yml'
   workflow_dispatch:
 
@@ -42,4 +44,13 @@ jobs:
         with:
           name: guest-memory-smoke-test
           path: ${{ runner.temp }}/guest-memory
+          if-no-files-found: error
+      - name: Build and test the browser texture decoder
+        run: |
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          web/graphics/build-smoke-test.sh "$RUNNER_TEMP/webgpu"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: webgpu-smoke-test
+          path: ${{ runner.temp }}/webgpu
           if-no-files-found: error

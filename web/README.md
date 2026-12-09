@@ -57,5 +57,25 @@ arithmetic continues to use its fixed rounding and denormal behavior.
 
 Booting the complete game still requires a browser mode in the SDK itself.
 The guest allocator, platform services, function registration and host
-kernel accesses still assume the native memory model. The browser graphics
-backend and fight synchronization are also pending.
+kernel accesses still assume the native memory model.
+
+## WebGPU presentation
+
+The browser build reuses the C++ Xenos texture decoder from the native
+replayer. `graphics/presenter.mjs` uploads decoded RGBA textures and presents
+them through WebGPU with aspect-ratio preservation and the native SDR
+gamma and sharpening options. A renderer on the same WebGPU device
+can hand its output texture directly to the presenter.
+
+Build the diagnostic with Emscripten 4.0.10 and Node.js:
+
+```sh
+graphics/build-smoke-test.sh
+```
+
+The script checks a synthetic RSTX texture in Node. Serve
+`graphics/build` from localhost or HTTPS and open `smoke.html` to check that
+the same texture reaches the WebGPU canvas with the expected colors and
+orientation. This covers texture decode and final presentation. Replaying
+the game's 3D draw calls, translating its shaders to WGSL, and synchronizing
+fights are still required.
