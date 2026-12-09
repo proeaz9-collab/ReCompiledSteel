@@ -96,12 +96,14 @@ kernel accesses still assume the native memory model.
 
 `runtime/rexglue-wasm-platform.patch` recognizes Emscripten as a separate
 platform in the pinned SDK, avoids native code-model flags and X11 build
-dependencies, and enables a monotonic clock and compiler atomics. Run
+dependencies, and adds a monotonic clock, compiler atomics and Asyncify
+fibers. Run
 `runtime/check-platform.sh /path/to/rexglue-sdk` after initializing its
 `thirdparty/fmt` submodule. The test runs the actual SDK clock and exercises
-shared atomic increments from two WebAssembly threads. Actions runs this
-test for both 32-bit and 64-bit WebAssembly and records a separate build
-attempt for the rest of the SDK.
+shared atomic increments from two WebAssembly threads. It also suspends
+and resumes a fiber with its C++ call stack intact. Actions runs this test
+for both 32-bit and 64-bit WebAssembly and records a separate build attempt
+for the rest of the SDK.
 
 ## WebGPU presentation
 

@@ -15,7 +15,7 @@ work_dir="$(mktemp -d)"
 trap 'rm -rf -- "$work_dir"' EXIT
 
 git -C "$sdk_dir" archive "$sdk_rev" CMakeLists.txt include/rex \
-    src/core/atomic_posix.cpp src/core/clock_posix.cpp src/ui/CMakeLists.txt |
+    src/core/CMakeLists.txt src/core/atomic_posix.cpp src/core/clock_posix.cpp src/ui/CMakeLists.txt |
     tar -x -C "$work_dir"
 (
     cd "$work_dir"
@@ -23,8 +23,8 @@ git -C "$sdk_dir" archive "$sdk_rev" CMakeLists.txt include/rex \
 )
 
 mkdir -p -- "$output_dir"
-"${EMXX:-em++}" -std=c++23 -Wall -Wextra -Werror -O2 -pthread -sPTHREAD_POOL_SIZE=1 \
+"${EMXX:-em++}" -std=c++23 -Wall -Wextra -Werror -O2 -pthread -sPTHREAD_POOL_SIZE=1 -sASYNCIFY=1 \
     -sENVIRONMENT=node -isystem "$work_dir/include" -isystem "$fmt_dir/include" \
-    "$work_dir/src/core/"{atomic_posix.cpp,clock_posix.cpp} "$script_dir/rexglue_platform_test.cpp" \
+    "$work_dir/src/core/"{atomic_posix.cpp,clock_posix.cpp,fiber_web.cpp} "$script_dir/rexglue_platform_test.cpp" \
     -o "$output_dir/rexglue_platform_test.cjs"
 node "$output_dir/rexglue_platform_test.cjs"

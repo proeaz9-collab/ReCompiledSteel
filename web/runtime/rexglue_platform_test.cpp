@@ -1,10 +1,32 @@
 #include <cassert>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <thread>
 
 #include <rex/chrono/chrono.h>
 #include <rex/thread/atomic.h>
+#include <rex/thread/fiber.h>
+
+namespace {
+using rex::thread::Fiber;
+
+struct FiberTest {
+    Fiber* main;
+    int phase = 0;
+};
+
+void RunFiber(void* argument) {
+    auto& test = *static_cast<FiberTest*>(argument);
+    assert(Fiber::Current() != test.main);
+    const int next = test.phase + 2;
+    test.phase = 1;
+    Fiber::SwitchTo(test.main);
+    test.phase = next;
+    Fiber::SwitchTo(test.main);
+    std::abort();
+}
+}  // namespace
 
 int main() {
     using rex::chrono::Clock;
@@ -33,5 +55,16 @@ int main() {
     assert(rex::thread::atomic_cas(2000, 1, &shared_counter));
     assert(shared_counter == 1);
 
-    std::puts("ReXGlue WebAssembly clock and shared atomics passed");
+    FiberTest test{Fiber::ConvertCurrentThread()};
+    auto* fiber = Fiber::Create(256 * 1024, RunFiber, &test);
+    assert(fiber);
+    Fiber::SwitchTo(fiber);
+    assert(Fiber::Current() == test.main && test.phase == 1);
+    Fiber::SwitchTo(fiber);
+    assert(Fiber::Current() == test.main && test.phase == 2);
+    fiber->Destroy();
+    test.main->Destroy();
+    assert(!Fiber::Current());
+
+    std::puts("ReXGlue WebAssembly clock, shared atomics and fibers passed");
 }

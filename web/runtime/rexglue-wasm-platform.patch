@@ -58,6 +58,55 @@ index e90418d..078b9e3 100644
  #ifndef REX_PLATFORM_MAC
  #define REX_PLATFORM_MAC 0
  #endif
+diff --git a/include/rex/thread/fiber.h b/include/rex/thread/fiber.h
+index 352af67..bfc54bd 100644
+--- a/include/rex/thread/fiber.h
++++ b/include/rex/thread/fiber.h
+@@ -14,7 +14,11 @@
+ #include <rex/platform.h>
+ #include <cstddef>
+
+-#if REX_PLATFORM_LINUX || REX_PLATFORM_MAC
++#if REX_PLATFORM_WEB
++#include <emscripten/fiber.h>
++#include <cstdint>
++#include <vector>
++#elif REX_PLATFORM_LINUX || REX_PLATFORM_MAC
+ #if REX_PLATFORM_MAC && !defined(_XOPEN_SOURCE)
+ // Darwin hides the deprecated ucontext APIs unless _XOPEN_SOURCE is defined
+ // before including <ucontext.h>.
+@@ -56,6 +60,15 @@ struct Fiber {
+ #if REX_PLATFORM_WIN32
+   void* handle_ = nullptr;
+   bool is_thread_fiber_ = false;
++#elif REX_PLATFORM_WEB
++  emscripten_fiber_t context_{};
++  std::vector<uint8_t> stack_;
++  std::vector<uint8_t> rewind_stack_;
++  void (*entry_)(void*) = nullptr;
++  void* arg_ = nullptr;
++  bool is_thread_fiber_ = false;
++
++  static void Trampoline(void* raw_fiber);
+ #elif REX_PLATFORM_LINUX || REX_PLATFORM_MAC
+   ucontext_t context_{};
+   std::vector<uint8_t> stack_;
+diff --git a/src/core/CMakeLists.txt b/src/core/CMakeLists.txt
+index 1ddafd0..028c382 100644
+--- a/src/core/CMakeLists.txt
++++ b/src/core/CMakeLists.txt
+@@ -76,6 +76,11 @@ elseif(UNIX)
+     )
+ endif()
+
++if(EMSCRIPTEN)
++    target_sources(rexcore PRIVATE fiber_web.cpp)
++    target_link_options(rexcore INTERFACE -sASYNCIFY=1)
++endif()
++
+ # Xenos data-format layer (stateless; headers under include/rex/graphics/).
+ # The GPU emulation consuming it lives in the rexgpu-xenos plugin.
+ target_sources(rexcore PRIVATE
 diff --git a/src/core/atomic_posix.cpp b/src/core/atomic_posix.cpp
 index 378aa4b..7f0832b 100644
 --- a/src/core/atomic_posix.cpp
@@ -105,6 +154,85 @@ index 00f2382..90a1c7e 100644
  #else
    timespec tp;
    int error = clock_gettime(CLOCK_MONOTONIC_RAW, &tp);
+diff --git a/src/core/fiber_web.cpp b/src/core/fiber_web.cpp
+new file mode 100644
+index 0000000..2fc4e8d
+--- /dev/null
++++ b/src/core/fiber_web.cpp
+@@ -0,0 +1,73 @@
++// WebAssembly backend for rex::thread::Fiber.
++
++#include <rex/thread/fiber.h>
++
++#include <algorithm>
++#include <cassert>
++#include <exception>
++#include <limits>
++#include <memory>
++
++namespace rex::thread {
++namespace {
++constexpr size_t kStackAlignment = 16;
++constexpr size_t kMinimumStackBytes = 64 * 1024;
++constexpr size_t kRewindStackBytes = 128 * 1024;
++}  // namespace
++
++thread_local Fiber* Fiber::tls_current_ = nullptr;
++
++Fiber* Fiber::ConvertCurrentThread() {
++  assert(!tls_current_ && "The current thread already has a fiber");
++  auto fiber = std::make_unique<Fiber>();
++  fiber->is_thread_fiber_ = true;
++  fiber->rewind_stack_.resize(kRewindStackBytes);
++  emscripten_fiber_init_from_current_context(&fiber->context_, fiber->rewind_stack_.data(),
++                                            fiber->rewind_stack_.size());
++  tls_current_ = fiber.release();
++  return tls_current_;
++}
++
++Fiber* Fiber::Create(size_t stack_size, void (*entry)(void*), void* arg) {
++  if (!entry || stack_size > std::numeric_limits<size_t>::max() - (kStackAlignment - 1)) {
++    return nullptr;
++  }
++  stack_size = std::max(kMinimumStackBytes,
++                        (stack_size + kStackAlignment - 1) & ~(kStackAlignment - 1));
++  auto fiber = std::make_unique<Fiber>();
++  fiber->entry_ = entry;
++  fiber->arg_ = arg;
++  fiber->stack_.resize(stack_size);
++  fiber->rewind_stack_.resize(kRewindStackBytes);
++  emscripten_fiber_init(&fiber->context_, Trampoline, fiber.get(),
++                        fiber->stack_.data(), fiber->stack_.size(),
++                        fiber->rewind_stack_.data(), fiber->rewind_stack_.size());
++  return fiber.release();
++}
++
++void Fiber::SwitchTo(Fiber* target) {
++  Fiber* from = tls_current_;
++  assert(from && target && "Both fibers are required to switch");
++  if (from == target) return;
++  tls_current_ = target;
++  emscripten_fiber_swap(&from->context_, &target->context_);
++}
++
++void Fiber::Destroy() {
++  if (is_thread_fiber_) {
++    assert(this == tls_current_ && "Destroy the main fiber from its own context");
++    tls_current_ = nullptr;
++  } else {
++    assert(this != tls_current_ && "Destroy called on the currently running fiber");
++  }
++  delete this;
++}
++
++void Fiber::Trampoline(void* raw_fiber) {
++  auto* fiber = static_cast<Fiber*>(raw_fiber);
++  fiber->entry_(fiber->arg_);
++  // ReXGlue guest entries switch back to their main fiber before returning.
++  std::terminate();
++}
++
++}  // namespace rex::thread
 diff --git a/src/ui/CMakeLists.txt b/src/ui/CMakeLists.txt
 index 5bd3dc5..efdcd97 100644
 --- a/src/ui/CMakeLists.txt
