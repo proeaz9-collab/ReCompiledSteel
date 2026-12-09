@@ -6,6 +6,7 @@ on:
     paths:
       - 'web/runtime/**'
       - 'web/graphics/**'
+      - 'tools/replayer/capture_format.*'
       - 'tools/replayer/texture_decode.*'
       - 'thirdparty/XenosRecomp-realsteel.patch'
       - '.github/workflows/web-wasm-check.yml'
@@ -80,4 +81,13 @@ jobs:
         with:
           name: wgsl-smoke-test
           path: ${{ runner.temp }}/shaders
+          if-no-files-found: error
+      - name: Build the browser frame capture reader
+        run: |
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          web/graphics/replay/build-smoke-test.sh "$RUNNER_TEMP/replay"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: capture-replay-smoke-test
+          path: ${{ runner.temp }}/replay
           if-no-files-found: error

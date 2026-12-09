@@ -114,3 +114,21 @@ Chromium WebGPU accepted all 406 shader modules from the game and
 Title Update 3. Linking the game's vertex and fragment pairs, binding
 textures and constants for each draw, and rendering gameplay still
 require a browser draw replay pipeline.
+
+## Replaying frame geometry
+
+The browser reuses the C++ RSCP parser for version 15 frame captures.
+It converts captured vertex streams and 16-bit and 32-bit index buffers to
+WebGPU byte order. Inline quad lists become indexed triangles, and indexed
+triangle strips retain restart markers. The reader exposes the captured
+viewport and shader container IDs for selecting a draw pipeline.
+
+```sh
+graphics/replay/build-smoke-test.sh
+```
+
+The script verifies a synthetic RSCP capture in Node. Serve
+`graphics/replay/build` over localhost or HTTPS and open `smoke.html`
+to check a draw's pixels in WebGPU. Full frame replay still needs the
+game's vertex layout and per-draw state, texture and constant bindings,
+and render target switching.
