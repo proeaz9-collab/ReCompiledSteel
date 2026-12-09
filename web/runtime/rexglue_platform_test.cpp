@@ -1,0 +1,37 @@
+#include <cassert>
+#include <chrono>
+#include <cstdio>
+#include <thread>
+
+#include <rex/chrono/chrono.h>
+#include <rex/thread/atomic.h>
+
+int main() {
+    using rex::chrono::Clock;
+    using rex::chrono::WinSystemClock;
+    using namespace std::chrono;
+
+    static_assert(REX_PLATFORM_WEB && !REX_PLATFORM_LINUX);
+    assert(Clock::host_tick_frequency_platform() == 1000000000);
+    const auto start = Clock::host_tick_count_platform();
+    const auto start_ms = Clock::QueryHostUptimeMillis();
+    std::this_thread::sleep_for(milliseconds(10));
+    assert(Clock::host_tick_count_platform() > start);
+    assert(Clock::QueryHostUptimeMillis() >= start_ms);
+
+    const auto host = WinSystemClock::to_sys(WinSystemClock::now());
+    assert(floor<seconds>(host) >= sys_days{year{2020} / January / 1});
+    assert(abs(host - system_clock::now()) < seconds(5));
+
+    int32_t shared_counter = 0;
+    std::thread worker([&] {
+        for (int i = 0; i < 1000; ++i) rex::thread::atomic_inc(&shared_counter);
+    });
+    for (int i = 0; i < 1000; ++i) rex::thread::atomic_inc(&shared_counter);
+    worker.join();
+    assert(shared_counter == 2000);
+    assert(rex::thread::atomic_cas(2000, 1, &shared_counter));
+    assert(shared_counter == 1);
+
+    std::puts("ReXGlue WebAssembly clock and shared atomics passed");
+}

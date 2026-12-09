@@ -60,9 +60,10 @@ jobs:
           git -C "$RUNNER_TEMP/rexglue" fetch --depth=1 \
             https://github.com/rexglue/rexglue-sdk.git 509ed5bffcffefbdf77ad7132db8dbc2dd570b32
           git -C "$RUNNER_TEMP/rexglue" checkout -q --detach FETCH_HEAD
-          git -C "$RUNNER_TEMP/rexglue" submodule update --init --depth 1 thirdparty/simde
+          git -C "$RUNNER_TEMP/rexglue" submodule update --init --depth 1 thirdparty/simde thirdparty/fmt
           source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
           web/runtime/check-codegen.sh "$RUNNER_TEMP/rexglue" "$RUNNER_TEMP/guest-memory"
+          web/runtime/check-platform.sh "$RUNNER_TEMP/rexglue" "$RUNNER_TEMP/guest-memory"
       - name: Test guest memory and ReXGlue code generation in wasm64
         run: |
           source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
@@ -74,6 +75,7 @@ jobs:
           export EMXX="$RUNNER_TEMP/emxx-memory64"
           web/runtime/build-smoke-test.sh "$RUNNER_TEMP/guest-memory64"
           web/runtime/check-codegen.sh "$RUNNER_TEMP/rexglue" "$RUNNER_TEMP/guest-memory64"
+          web/runtime/check-platform.sh "$RUNNER_TEMP/rexglue" "$RUNNER_TEMP/guest-memory64"
       - uses: actions/upload-artifact@v4
         with:
           name: guest-memory64-smoke-test
@@ -133,6 +135,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -156,6 +159,7 @@ jobs:
         run: |
           set -o pipefail
           source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          git -C "$RUNNER_TEMP/rexglue" apply "$GITHUB_WORKSPACE/web/runtime/rexglue-wasm-platform.patch"
           mkdir -p "$RUNNER_TEMP/sdk-probe"
           cat > "$RUNNER_TEMP/sdk-probe/CMakeLists.txt" <<'EOF'
           cmake_minimum_required(VERSION 3.25)
@@ -167,6 +171,7 @@ jobs:
               -DCMAKE_BUILD_TYPE=Release -DREXGLUE_ENABLE_TRACY=OFF \
               -DREXSDK_DIR="$RUNNER_TEMP/rexglue" -DEMSCRIPTEN_SYSTEM_PROCESSOR=wasm64 \
               -DCMAKE_C_FLAGS=-sMEMORY64=1 -DCMAKE_CXX_FLAGS=-sMEMORY64=1 &&
+            cmake --build "$RUNNER_TEMP/sdk-build" --target rexcore --parallel 4 -- -k 0 &&
             cmake --build "$RUNNER_TEMP/sdk-build" --target rexruntime --parallel 4
           } 2>&1 | tee "$RUNNER_TEMP/rexglue-wasm64.log"
       - name: Report SDK probe outcome
