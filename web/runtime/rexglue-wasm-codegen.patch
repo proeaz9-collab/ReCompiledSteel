@@ -1,3 +1,118 @@
+diff --git a/include/rex/platform.h b/include/rex/platform.h
+index e90418d..2975da2 100644
+--- a/include/rex/platform.h
++++ b/include/rex/platform.h
+@@ -36,4 +36,6 @@
+ #define REX_PLATFORM_ANDROID 1
+ #define REX_PLATFORM_LINUX 1
++#elif defined(__EMSCRIPTEN__)
++#define REX_PLATFORM_WEB 1
+ #elif defined(__gnu_linux__)
+ #define REX_PLATFORM_GNU_LINUX 1
+@@ -60,4 +62,7 @@
+ #define REX_PLATFORM_LINUX 0
+ #endif
++#ifndef REX_PLATFORM_WEB
++#define REX_PLATFORM_WEB 0
++#endif
+
+ #if defined(__clang__)
+diff --git a/include/rex/platform/fpscr.h b/include/rex/platform/fpscr.h
+index c2c4fd4..a7433d3 100644
+--- a/include/rex/platform/fpscr.h
++++ b/include/rex/platform/fpscr.h
+@@ -83,4 +83,22 @@ struct FPSCRPlatform {
+ };
+
++#elif REX_PLATFORM_WEB
++
++// WebAssembly has no configurable host floating-point environment.
++// Preserve the guest-visible control bits for reads and context switches.
++struct FPSCRPlatform {
++  static constexpr size_t RoundShift = 0;
++  static constexpr size_t RoundMaskVal = 3;
++  static constexpr size_t FlushMask = 1 << 2;
++  static constexpr size_t GuestToHost[] = {0, 3, 2, 1};
++
++  static inline u32 getcsr() noexcept { return guest_control_; }
++  static inline void setcsr(u32 csr) noexcept { guest_control_ = csr; }
++  static inline void InitHostExceptions(u32&) noexcept {}
++
++private:
++  static inline thread_local u32 guest_control_ = 0;
++};
++
+ #else
+ #error "Missing implementation for FPSCR."
+diff --git a/include/rex/ppc/context.h b/include/rex/ppc/context.h
+index 0ede542..f7008fa 100644
+--- a/include/rex/ppc/context.h
++++ b/include/rex/ppc/context.h
+@@ -101,5 +101,5 @@ struct CRRegister {
+   }
+
+-  inline void setFromMask(simde__m128 mask, int imm) noexcept {
++  inline void setFromFloatMask(simde__m128 mask, int imm) noexcept {
+     int m = simde_mm_movemask_ps(mask);
+     lt = m == imm;
+@@ -109,5 +109,5 @@ struct CRRegister {
+   }
+
+-  inline void setFromMask(simde__m128i mask, int imm) noexcept {
++  inline void setFromByteMask(simde__m128i mask, int imm) noexcept {
+     int m = simde_mm_movemask_epi8(mask);
+     lt = m == imm;
+diff --git a/include/rex/ppc/intrinsics.h b/include/rex/ppc/intrinsics.h
+index 3c2fe09..7510203 100644
+--- a/include/rex/ppc/intrinsics.h
++++ b/include/rex/ppc/intrinsics.h
+@@ -237,8 +237,8 @@ inline simde__m128i simde_mm_vsl(simde__m128i a, simde__m128i b) {
+     return a;
+
+-#if defined(__x86_64__) || defined(_M_X64)
++#if defined(__x86_64__) || defined(_M_X64) || REX_PLATFORM_WEB
+   // Split into high and low 64-bit parts
+-  simde__m128i low_shifted = simde_mm_slli_epi64(a, shift);
+-  simde__m128i high_carry = simde_mm_srli_epi64(a, 64 - shift);
++  simde__m128i low_shifted = simde_mm_sll_epi64(a, simde_mm_cvtsi32_si128(shift));
++  simde__m128i high_carry = simde_mm_srl_epi64(a, simde_mm_cvtsi32_si128(64 - shift));
+   // Shift the carry from low qword to high qword position
+   high_carry = simde_mm_slli_si128(high_carry, 8);
+@@ -273,5 +273,5 @@ inline simde__m128i simde_mm_vsl(simde__m128i a, simde__m128i b) {
+   return simde_mm_load_si128((simde__m128i*)res);
+ #else
+-#error "Unsupported architecture for simde_mm_vsl (only x86_64 and ARM64 supported)"
++#error "Unsupported architecture for simde_mm_vsl"
+ #endif
+ }
+@@ -288,5 +288,5 @@ inline simde__m128i simde_mm_vslo(simde__m128i a, simde__m128i b) {
+     return simde_mm_setzero_si128();
+
+-#if defined(__x86_64__) || defined(_M_X64)
++#if defined(__x86_64__) || defined(_M_X64) || REX_PLATFORM_WEB
+   alignas(16) uint8_t src[16], dst[16];
+   simde_mm_store_si128((simde__m128i*)src, a);
+@@ -304,5 +304,5 @@ inline simde__m128i simde_mm_vslo(simde__m128i a, simde__m128i b) {
+   return simde_mm_load_si128((simde__m128i*)dst);
+ #else
+-#error "Unsupported architecture for simde_mm_vslo (only x86_64 and ARM64 supported)"
++#error "Unsupported architecture for simde_mm_vslo"
+ #endif
+ }
+@@ -319,5 +319,5 @@ inline simde__m128i simde_mm_vsro(simde__m128i a, simde__m128i b) {
+     return simde_mm_setzero_si128();
+
+-#if defined(__x86_64__) || defined(_M_X64)
++#if defined(__x86_64__) || defined(_M_X64) || REX_PLATFORM_WEB
+   alignas(16) uint8_t src[16], dst[16];
+   simde_mm_store_si128((simde__m128i*)src, a);
+@@ -335,5 +335,5 @@ inline simde__m128i simde_mm_vsro(simde__m128i a, simde__m128i b) {
+   return simde_mm_load_si128((simde__m128i*)dst);
+ #else
+-#error "Unsupported architecture for simde_mm_vsro (only x86_64 and ARM64 supported)"
++#error "Unsupported architecture for simde_mm_vsro"
+ #endif
+ }
 diff --git a/resources/templates/codegen/_indirect_call.inja b/resources/templates/codegen/_indirect_call.inja
 index d4b1830..16f1704 100644
 --- a/resources/templates/codegen/_indirect_call.inja
@@ -142,3 +257,98 @@ index b2d70f5..b6c8979 100644
 +  ctx.println("\tmemset((void*)REX_RAW_ADDR({}, 128), 0, 128);", ctx.ea());
    return true;
  }
+diff --git a/src/codegen/builders/vector.cpp b/src/codegen/builders/vector.cpp
+index cbdd7f7..04902cd 100644
+--- a/src/codegen/builders/vector.cpp
++++ b/src/codegen/builders/vector.cpp
+@@ -588,5 +588,5 @@ bool build_vcmpbfp(BuilderContext& ctx) {
+   if (isRecordForm(ctx.insn))
+     ctx.println(
+-        "\t{}.setFromMask(simde_mm_castsi128_ps(simde_mm_or_si128("
++        "\t{}.setFromFloatMask(simde_mm_castsi128_ps(simde_mm_or_si128("
+         "simde_mm_load_si128((simde__m128i*){}.f32), "
+         "simde_mm_slli_epi32(simde_mm_load_si128((simde__m128i*){}.f32), 1))), 0xF);",
+@@ -599,5 +599,5 @@ bool build_vcmpeqfp(BuilderContext& ctx) {
+   ctx.emit_vec_fp_binary("cmpeq");
+   if (isRecordForm(ctx.insn))
+-    ctx.println("\t{}.setFromMask(simde_mm_load_ps({}.f32), 0xF);", ctx.cr(6),
++    ctx.println("\t{}.setFromFloatMask(simde_mm_load_ps({}.f32), 0xF);", ctx.cr(6),
+                 ctx.v(ctx.insn.operands[0]));
+   return true;
+@@ -607,5 +607,5 @@ bool build_vcmpequb(BuilderContext& ctx) {
+   ctx.emit_vec_int_binary("cmpeq_epi8", "u8");
+   if (isRecordForm(ctx.insn))
+-    ctx.println("\t{}.setFromMask(simde_mm_load_si128((simde__m128i*){}.u8), 0xFFFF);", ctx.cr(6),
++    ctx.println("\t{}.setFromByteMask(simde_mm_load_si128((simde__m128i*){}.u8), 0xFFFF);", ctx.cr(6),
+                 ctx.v(ctx.insn.operands[0]));
+   return true;
+@@ -619,5 +619,5 @@ bool build_vcmpequh(BuilderContext& ctx) {
+       ctx.v(ctx.insn.operands[0]), ctx.v(ctx.insn.operands[1]), ctx.v(ctx.insn.operands[2]));
+   if (isRecordForm(ctx.insn))
+-    ctx.println("\t{}.setFromMask(simde_mm_load_si128((simde__m128i*){}.u16), 0xFFFF);", ctx.cr(6),
++    ctx.println("\t{}.setFromByteMask(simde_mm_load_si128((simde__m128i*){}.u16), 0xFFFF);", ctx.cr(6),
+                 ctx.v(ctx.insn.operands[0]));
+   return true;
+@@ -631,5 +631,5 @@ bool build_vcmpequw(BuilderContext& ctx) {
+       ctx.v(ctx.insn.operands[0]), ctx.v(ctx.insn.operands[1]), ctx.v(ctx.insn.operands[2]));
+   if (isRecordForm(ctx.insn))
+-    ctx.println("\t{}.setFromMask(simde_mm_load_ps({}.f32), 0xF);", ctx.cr(6),
++    ctx.println("\t{}.setFromFloatMask(simde_mm_load_ps({}.f32), 0xF);", ctx.cr(6),
+                 ctx.v(ctx.insn.operands[0]));
+   return true;
+@@ -640,5 +640,5 @@ bool build_vcmpgefp(BuilderContext& ctx) {
+   ctx.emit_vec_fp_binary("cmpge");
+   if (isRecordForm(ctx.insn))
+-    ctx.println("\t{}.setFromMask(simde_mm_load_ps({}.f32), 0xF);", ctx.cr(6),
++    ctx.println("\t{}.setFromFloatMask(simde_mm_load_ps({}.f32), 0xF);", ctx.cr(6),
+                 ctx.v(ctx.insn.operands[0]));
+   return true;
+@@ -649,5 +649,5 @@ bool build_vcmpgtfp(BuilderContext& ctx) {
+   ctx.emit_vec_fp_binary("cmpgt");
+   if (isRecordForm(ctx.insn))
+-    ctx.println("\t{}.setFromMask(simde_mm_load_ps({}.f32), 0xF);", ctx.cr(6),
++    ctx.println("\t{}.setFromFloatMask(simde_mm_load_ps({}.f32), 0xF);", ctx.cr(6),
+                 ctx.v(ctx.insn.operands[0]));
+   return true;
+@@ -661,5 +661,5 @@ bool build_vcmpgtub(BuilderContext& ctx) {
+       ctx.v(ctx.insn.operands[0]), ctx.v(ctx.insn.operands[1]), ctx.v(ctx.insn.operands[2]));
+   if (isRecordForm(ctx.insn))
+-    ctx.println("\t{}.setFromMask(simde_mm_load_si128((simde__m128i*){}.u8), 0xFFFF);", ctx.cr(6),
++    ctx.println("\t{}.setFromByteMask(simde_mm_load_si128((simde__m128i*){}.u8), 0xFFFF);", ctx.cr(6),
+                 ctx.v(ctx.insn.operands[0]));
+   return true;
+@@ -673,5 +673,5 @@ bool build_vcmpgtuh(BuilderContext& ctx) {
+       ctx.v(ctx.insn.operands[0]), ctx.v(ctx.insn.operands[1]), ctx.v(ctx.insn.operands[2]));
+   if (isRecordForm(ctx.insn))
+-    ctx.println("\t{}.setFromMask(simde_mm_load_si128((simde__m128i*){}.u16), 0xFFFF);", ctx.cr(6),
++    ctx.println("\t{}.setFromByteMask(simde_mm_load_si128((simde__m128i*){}.u16), 0xFFFF);", ctx.cr(6),
+                 ctx.v(ctx.insn.operands[0]));
+   return true;
+@@ -689,5 +689,5 @@ bool build_vcmpgtuw(BuilderContext& ctx) {
+   if (isRecordForm(ctx.insn))
+     ctx.println(
+-        "\t{}.setFromMask(simde_mm_castsi128_ps(simde_mm_load_si128((simde__m128i*){}.u32)), 0xF);",
++        "\t{}.setFromFloatMask(simde_mm_castsi128_ps(simde_mm_load_si128((simde__m128i*){}.u32)), 0xF);",
+         ctx.cr(6), ctx.v(ctx.insn.operands[0]));
+   return true;
+@@ -697,5 +697,5 @@ bool build_vcmpgtsb(BuilderContext& ctx) {
+   ctx.emit_vec_int_binary("cmpgt_epi8", "u8");
+   if (isRecordForm(ctx.insn))
+-    ctx.println("\t{}.setFromMask(simde_mm_load_si128((simde__m128i*){}.u8), 0xFFFF);", ctx.cr(6),
++    ctx.println("\t{}.setFromByteMask(simde_mm_load_si128((simde__m128i*){}.u8), 0xFFFF);", ctx.cr(6),
+                 ctx.v(ctx.insn.operands[0]));
+   return true;
+@@ -709,5 +709,5 @@ bool build_vcmpgtsh(BuilderContext& ctx) {
+       ctx.v(ctx.insn.operands[0]), ctx.v(ctx.insn.operands[1]), ctx.v(ctx.insn.operands[2]));
+   if (isRecordForm(ctx.insn))
+-    ctx.println("\t{}.setFromMask(simde_mm_load_si128((simde__m128i*){}.u16), 0xFFFF);", ctx.cr(6),
++    ctx.println("\t{}.setFromByteMask(simde_mm_load_si128((simde__m128i*){}.u16), 0xFFFF);", ctx.cr(6),
+                 ctx.v(ctx.insn.operands[0]));
+   return true;
+@@ -718,5 +718,5 @@ bool build_vcmpgtsw(BuilderContext& ctx) {
+   if (isRecordForm(ctx.insn))
+     ctx.println(
+-        "\t{}.setFromMask(simde_mm_castsi128_ps(simde_mm_load_si128((simde__m128i*){}.u32)), 0xF);",
++        "\t{}.setFromFloatMask(simde_mm_castsi128_ps(simde_mm_load_si128((simde__m128i*){}.u32)), 0xF);",
+         ctx.cr(6), ctx.v(ctx.insn.operands[0]));
+   return true;

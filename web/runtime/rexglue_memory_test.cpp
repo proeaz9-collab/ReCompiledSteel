@@ -4,11 +4,8 @@
 #include <cstdio>
 #include <cstring>
 
-struct PPCContext {
-    uint32_t last_indirect_target = 0;
-    uint64_t result = 0;
-};
-using PPCFunc = void(PPCContext&, uint8_t*);
+#include <rex/ppc/context.h>
+#include <rex/ppc/intrinsics.h>
 
 namespace rex::runtime {
 
@@ -49,12 +46,49 @@ PPCFunc* ResolveIndirectFunction(uint32_t address);
 
 static void GuestFunction(PPCContext& ctx, uint8_t* base) {
     REX_STORE_U64(0x82000FFCu, 0x0001020304050607u);
-    ctx.result = REX_LOAD_U64(0x92000FFCu);
+    ctx.r3.u64 = REX_LOAD_U64(0x92000FFCu);
+    ctx.cr0.compare(ctx.r3.u64, uint64_t{0}, ctx.xer);
 }
 
 PPCFunc* rex::runtime::ResolveIndirectFunction(uint32_t address) {
     assert(address == REX_CODE_BASE);
     return &GuestFunction;
+}
+
+static void TestVectorInstructions(PPCContext& ctx) {
+    static_assert(REX_PLATFORM_WEB);
+    volatile int8_t shift = 3;
+    volatile int8_t octet_shift = 8;
+    const auto count = simde_mm_set1_epi8(shift);
+    const auto bits = simde_mm_set_epi64x(0x1, INT64_MIN);
+    auto* vector = reinterpret_cast<simde__m128i*>(&ctx.v0);
+    simde_mm_store_si128(vector, rex::ppc::simde_mm_vsl(bits, count));
+    assert(ctx.v0.u64[0] == 0);
+    assert(ctx.v0.u64[1] == 0xC);
+    const auto octets = simde_mm_set1_epi8(octet_shift);
+    const auto bytes = simde_mm_set1_epi8(0x42);
+    simde_mm_store_si128(vector, rex::ppc::simde_mm_vslo(bytes, octets));
+    assert(ctx.v0.u8[0] == 0 && ctx.v0.u8[1] == 0x42 && ctx.v0.u8[15] == 0x42);
+    simde_mm_store_si128(vector, rex::ppc::simde_mm_vsro(bytes, octets));
+    assert(ctx.v0.u8[0] == 0x42 && ctx.v0.u8[14] == 0x42 && ctx.v0.u8[15] == 0);
+    ctx.cr6.setFromByteMask(simde_mm_set1_epi8(-1), 0xFFFF);
+    assert(ctx.cr6.lt && !ctx.cr6.eq);
+    ctx.cr6.setFromFloatMask(simde_mm_setzero_ps(), 0xF);
+    assert(!ctx.cr6.lt && ctx.cr6.eq);
+}
+
+static void TestFloatingPointControl(PPCContext& ctx) {
+    ctx.fpscr.InitHost();
+    ctx.fpscr.storeFromGuest(rex::ppc::kRoundTowardZero);
+    ctx.fpscr.enableFlushMode();
+    const auto saved = ctx.fpscr.csr;
+    assert(ctx.fpscr.loadFromHost() == rex::ppc::kRoundTowardZero);
+    ctx.fpscr.storeFromGuest(rex::ppc::kRoundDown);
+    ctx.fpscr.disableFlushMode();
+    assert(ctx.fpscr.loadFromHost() == rex::ppc::kRoundDown);
+    ctx.fpscr.restoreGuestBits(saved);
+    assert(ctx.fpscr.loadFromHost() == rex::ppc::kRoundTowardZero);
+    assert((ctx.fpscr.csr & PPCFPSCRRegister::FlushMask) != 0);
 }
 
 int main() {
@@ -63,10 +97,11 @@ int main() {
     assert(reinterpret_cast<uintptr_t>(base) % 32 == 0);
     assert(memory.Map(0x82000000u, 8192));
 
-    PPCContext ctx;
+    PPCContext ctx{};
     REX_CALL_INDIRECT_FUNC(REX_CODE_BASE);
     assert(ctx.last_indirect_target == REX_CODE_BASE);
-    assert(ctx.result == 0x0001020304050607u);
+    assert(ctx.r3.u64 == 0x0001020304050607u);
+    assert(ctx.cr0.gt && !ctx.cr0.eq);
 
     assert(reinterpret_cast<uintptr_t>(REX_RAW_ADDR(0x82000FF0u, 16)) % 16 == 0);
     std::memset(REX_RAW_ADDR(0x82000FC0u, 32), 0x82, 32);
@@ -84,5 +119,7 @@ int main() {
     // MMIO-aware instructions also access regular memory.
     REX_MM_STORE_U16(0x82000002u, 0xFACEu);
     assert(REX_MM_LOAD_U16(0x92000002u) == 0xFACEu);
-    std::puts("ReXGlue generated memory macros passed");
+    TestVectorInstructions(ctx);
+    TestFloatingPointControl(ctx);
+    std::puts("ReXGlue PowerPC context and generated memory macros passed");
 }

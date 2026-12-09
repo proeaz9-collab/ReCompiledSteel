@@ -34,6 +34,8 @@ jobs:
           git init -q "$RUNNER_TEMP/rexglue"
           git -C "$RUNNER_TEMP/rexglue" fetch --depth=1 \
             https://github.com/rexglue/rexglue-sdk.git 509ed5bffcffefbdf77ad7132db8dbc2dd570b32
+          git -C "$RUNNER_TEMP/rexglue" checkout -q --detach FETCH_HEAD
+          git -C "$RUNNER_TEMP/rexglue" submodule update --init --depth 1 thirdparty/simde
           source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
           web/runtime/check-codegen.sh "$RUNNER_TEMP/rexglue" "$RUNNER_TEMP/guest-memory"
       - uses: actions/upload-artifact@v4

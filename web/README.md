@@ -43,11 +43,17 @@ A host using it must add `web/runtime` to its include path, define
 `REXGLUE_WASM_PAGED_MEMORY`, and pass `CodegenBase(memory)` to the entry
 point in place of the native memory base.
 
-With the pinned SDK revision available in a local Git checkout, run
-`runtime/check-codegen.sh /path/to/rexglue-sdk` to apply the patch to a
-temporary source tree and compile the patched template macros to WebAssembly.
-The test uses mock register and indirect-call handlers and leaves the SDK
-checkout untouched.
+Check out the pinned SDK revision, then run `git submodule update --init
+thirdparty/simde` in the SDK checkout. Run `runtime/check-codegen.sh
+/path/to/rexglue-sdk` to apply the patch to a temporary source tree and
+compile the patched macros and real ReXGlue PowerPC context with Wasm SIMD.
+The test uses mock MMIO and indirect-call handlers and leaves the SDK
+checkout untouched. Regenerate guest sources when using the patched
+generator. It emits distinct names for integer and floating-point SIMD masks
+because both share a native vector type in WebAssembly.
+
+The Wasm FPSCR implementation preserves guest control bits. WebAssembly
+arithmetic continues to use its fixed rounding and denormal behavior.
 
 Booting the complete game still requires a browser mode in the SDK itself.
 The guest allocator, platform services, function registration and host
