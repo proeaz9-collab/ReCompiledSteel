@@ -11,9 +11,13 @@ namespace realsteel::web {
 
 // ReXGlue's guest views mapped onto 4 KiB pages allocated in WASM linear memory.
 // This class does not support concurrent access or memory-mapped I/O.
-class GuestMemory {
+class alignas(32) GuestMemory {
 public:
     bool Map(uint32_t guest_address, uint64_t size);
+
+    uint8_t* MappedPointer(uint32_t address, unsigned size) {
+        return Contiguous(address, size);
+    }
 
     template <typename T>
     bool Load(uint32_t address, T& value) const {
@@ -63,7 +67,7 @@ private:
     static constexpr unsigned kTableSize = 1u << kTableBits;
     static constexpr unsigned kTableMask = kTableSize - 1;
 
-    using Page = std::array<uint8_t, kPageSize>;
+    struct alignas(16) Page : std::array<uint8_t, kPageSize> {};
     using PageTable = std::array<std::unique_ptr<Page>, kTableSize>;
     std::array<std::unique_ptr<PageTable>, kTableSize> tables_{};
 

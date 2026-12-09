@@ -35,9 +35,21 @@ browser, serve `runtime/build` over HTTP and open `guest_memory_test.html`.
 This target uses synthetic inputs. It does not require an Xbox executable or
 contain game code, shaders, or assets.
 
-The memory backend is independent of ReXGlue for now. The upstream SDK's
-`rex::memory::Memory` and generated code still assume contiguous native
-memory mappings. Integration requires updating scalar, SIMD and raw-pointer
-accesses, implementing the guest allocator and MMIO, and adapting the SDK's
-host platform and threading. A runnable game additionally needs a browser
-graphics backend and browser netplay.
+The opt-in `runtime/rexglue-wasm-codegen.patch` redirects generated memory
+accesses to the paged backend, passes explicit lengths for raw accesses,
+and routes indirect calls through the SDK's resolver. It targets the
+same ReXGlue revision as the iPadOS build, `509ed5bffcffefbdf77ad7132db8dbc2dd570b32`.
+A host using it must add `web/runtime` to its include path, define
+`REXGLUE_WASM_PAGED_MEMORY`, and pass `CodegenBase(memory)` to the entry
+point in place of the native memory base.
+
+With the pinned SDK revision available in a local Git checkout, run
+`runtime/check-codegen.sh /path/to/rexglue-sdk` to apply the patch to a
+temporary source tree and compile the patched template macros to WebAssembly.
+The test uses mock register and indirect-call handlers and leaves the SDK
+checkout untouched.
+
+Booting the complete game still requires a browser mode in the SDK itself.
+The guest allocator, platform services, function registration and host
+kernel accesses still assume the native memory model. The browser graphics
+backend and fight synchronization are also pending.

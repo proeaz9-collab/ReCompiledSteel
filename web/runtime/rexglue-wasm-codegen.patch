@@ -1,0 +1,144 @@
+diff --git a/resources/templates/codegen/_indirect_call.inja b/resources/templates/codegen/_indirect_call.inja
+index d4b1830..16f1704 100644
+--- a/resources/templates/codegen/_indirect_call.inja
++++ b/resources/templates/codegen/_indirect_call.inja
+@@ -17,7 +17,12 @@
+ #endif
+
++#if defined(REXGLUE_WASM_PAGED_MEMORY)
++#define REX_LOOKUP_FUNC(x, y) (nullptr)
++#else
+ #define REX_LOOKUP_FUNC(x, y) \
+   (*(PPCFunc**)(x + REX_IMAGE_BASE + REX_IMAGE_SIZE + (u64(u32(y) - REX_CODE_BASE) * 2)))
+
++#endif
++
+ #define REX_CALL_INDIRECT_FUNC(x)                                                          \
+   do {                                                                                     \
+diff --git a/resources/templates/codegen/pch_h.inja b/resources/templates/codegen/pch_h.inja
+index 68274d2..69b958b 100644
+--- a/resources/templates/codegen/pch_h.inja
++++ b/resources/templates/codegen/pch_h.inja
+@@ -125,4 +125,8 @@ extern PPCFuncMapping PPCFuncMappings[];
+ //=============================================================================
+
++#if defined(REXGLUE_WASM_PAGED_MEMORY)
++#include "rexglue_memory.h"
++#else
++
+ #if REX_PLATFORM_WIN32 || (REX_PLATFORM_MAC && REX_ARCH_ARM64)
+ #define REX_PHYS_HOST_OFFSET(addr) (((u32)(addr) >= 0xE0000000u) ? 0x1000u : 0u)
+@@ -131,5 +135,5 @@ extern PPCFuncMapping PPCFuncMappings[];
+ #endif
+
+-#define REX_RAW_ADDR(x) (base + (u32)(x) + REX_PHYS_HOST_OFFSET(x))
++#define REX_RAW_ADDR(x, size) (base + (u32)(x) + REX_PHYS_HOST_OFFSET(x))
+
+ #define REX_LOAD_U8(x) (*(volatile u8*)(base + (u32)(x) + REX_PHYS_HOST_OFFSET(x)))
+@@ -145,6 +149,4 @@ extern PPCFuncMapping PPCFuncMappings[];
+ #define REX_STORE_U64(x, y) (*(volatile u64*)(base + (u32)(x) + REX_PHYS_HOST_OFFSET(x)) = __builtin_bswap64(y))
+
+-#define REX_MEMORY_SIZE 0x100000000ull
+-
+ //=============================================================================
+ // MMIO
+@@ -239,4 +241,8 @@ extern PPCFuncMapping PPCFuncMappings[];
+        : __builtin_bswap64(*(volatile u64*)(base + (addr) + REX_PHYS_HOST_OFFSET(addr))))
+
++#endif  // REXGLUE_WASM_PAGED_MEMORY
++
++#define REX_MEMORY_SIZE 0x100000000ull
++
+ //=============================================================================
+ // Function Dispatch
+diff --git a/resources/templates/test/ppc_config_h.inja b/resources/templates/test/ppc_config_h.inja
+index 0c334f8..593e37d 100644
+--- a/resources/templates/test/ppc_config_h.inja
++++ b/resources/templates/test/ppc_config_h.inja
+@@ -80,5 +80,5 @@
+ #endif
+
+-#define REX_RAW_ADDR(x) (base + (u32)(x) + REX_PHYS_HOST_OFFSET(x))
++#define REX_RAW_ADDR(x, size) (base + (u32)(x) + REX_PHYS_HOST_OFFSET(x))
+
+ #define REX_LOAD_U8(x) (*(volatile u8*)(base + (u32)(x) + REX_PHYS_HOST_OFFSET(x)))
+diff --git a/src/codegen/builders/helpers.h b/src/codegen/builders/helpers.h
+index dbc8d51..f8e4876 100644
+--- a/src/codegen/builders/helpers.h
++++ b/src/codegen/builders/helpers.h
+@@ -268,5 +268,5 @@ inline const char* getStoreMacro(BuilderContext& ctx, const char* normal_macro,
+  * Emit atomic load-and-reserve instruction (lwarx/ldarx pattern).
+  *
+- * Pattern: EA = rA + rB; reserved = *(T*)REX_RAW_ADDR(EA); rD = bswap(reserved)
++ * Pattern: EA = rA + rB; reserved = *(T*)REX_RAW_ADDR(EA, sizeof(T)); rD = bswap(reserved)
+  *
+  * @param ctx The builder context
+@@ -281,6 +281,6 @@ inline void emitAtomicLoadReserve(BuilderContext& ctx, const char* ptr_type, con
+     ctx.print("{}.u32 + ", ctx.r(ctx.insn.operands[1]));
+   ctx.println("{}.u32;", ctx.r(ctx.insn.operands[2]));
+-  ctx.println("\t{}.{} = *({}*)REX_RAW_ADDR({});", ctx.reserved(), reserved_field, ptr_type,
+-              ctx.ea());
++  ctx.println("\t{}.{} = *({}*)REX_RAW_ADDR({}, sizeof({}));", ctx.reserved(), reserved_field,
++              ptr_type, ctx.ea(), ptr_type);
+   ctx.println("\t{}.u64 = {}({}.{});", ctx.r(ctx.insn.operands[0]), bswap_func, ctx.reserved(),
+               reserved_field);
+@@ -306,7 +306,7 @@ inline void emitAtomicStoreConditional(BuilderContext& ctx, const char* ptr_type
+   ctx.println("\t{}.gt = 0;", ctx.cr(0));
+   ctx.println(
+-      "\t{}.eq = __sync_bool_compare_and_swap(reinterpret_cast<{}*>(REX_RAW_ADDR({})), "
++      "\t{}.eq = __sync_bool_compare_and_swap(reinterpret_cast<{}*>(REX_RAW_ADDR({}, sizeof({}))), "
+       "{}.{}, {}({}.{}));",
+-      ctx.cr(0), ptr_type, ctx.ea(), ctx.reserved(), field, bswap_func, ctx.r(ctx.insn.operands[0]),
++      ctx.cr(0), ptr_type, ctx.ea(), ptr_type, ctx.reserved(), field, bswap_func, ctx.r(ctx.insn.operands[0]),
+       field);
+   ctx.println("\t{}.so = {}.so;", ctx.cr(0), ctx.xer());
+diff --git a/src/codegen/builders/memory.cpp b/src/codegen/builders/memory.cpp
+index 3dd7fa5..fd62f83 100644
+--- a/src/codegen/builders/memory.cpp
++++ b/src/codegen/builders/memory.cpp
+@@ -548,5 +548,5 @@ bool build_lvx(BuilderContext& ctx) {
+   ctx.println(
+       "\tsimde_mm_store_si128((simde__m128i*){}.u8, "
+-      "simde_mm_shuffle_epi8(simde_mm_load_si128((simde__m128i*)REX_RAW_ADDR({})), "
++      "simde_mm_shuffle_epi8(simde_mm_load_si128((simde__m128i*)REX_RAW_ADDR({}, 16)), "
+       "simde_mm_load_si128((simde__m128i*)VectorMaskL)));",
+       ctx.v(ctx.insn.operands[0]), ctx.ea());
+@@ -558,5 +558,5 @@ bool build_lvlx(BuilderContext& ctx) {
+   ctx.println(
+       "\tsimde_mm_store_si128((simde__m128i*){}.u8, "
+-      "simde_mm_shuffle_epi8(simde_mm_load_si128((simde__m128i*)REX_RAW_ADDR({}.u32 & ~0xF)), "
++      "simde_mm_shuffle_epi8(simde_mm_load_si128((simde__m128i*)REX_RAW_ADDR({}.u32 & ~0xF, 16)), "
+       "simde_mm_load_si128((simde__m128i*)&VectorMaskL[({}.u32 & 0xF) * 16])));",
+       ctx.v(ctx.insn.operands[0]), ctx.temp(), ctx.temp());
+@@ -568,5 +568,5 @@ bool build_lvrx(BuilderContext& ctx) {
+   ctx.println(
+       "\tsimde_mm_store_si128((simde__m128i*){}.u8, {}.u32 & 0xF ? "
+-      "simde_mm_shuffle_epi8(simde_mm_load_si128((simde__m128i*)REX_RAW_ADDR({}.u32 & ~0xF)), "
++      "simde_mm_shuffle_epi8(simde_mm_load_si128((simde__m128i*)REX_RAW_ADDR({}.u32 & ~0xF, 16)), "
+       "simde_mm_load_si128((simde__m128i*)&VectorMaskR[({}.u32 & 0xF) * 16])) : "
+       "simde_mm_setzero_si128());",
+@@ -647,5 +647,5 @@ bool build_stvx(BuilderContext& ctx) {
+   emitVectorEA(ctx, "0xF");
+   ctx.println(
+-      "\tsimde_mm_store_si128((simde__m128i*)REX_RAW_ADDR({}), "
++      "\tsimde_mm_store_si128((simde__m128i*)REX_RAW_ADDR({}, 16), "
+       "simde_mm_shuffle_epi8(simde_mm_load_si128((simde__m128i*){}.u8), "
+       "simde_mm_load_si128((simde__m128i*)VectorMaskL)));",
+diff --git a/src/codegen/builders/system.cpp b/src/codegen/builders/system.cpp
+index b2d70f5..b6c8979 100644
+--- a/src/codegen/builders/system.cpp
++++ b/src/codegen/builders/system.cpp
+@@ -154,5 +154,5 @@ bool build_dcbz(BuilderContext& ctx) {
+     ctx.print("{}.u32 + ", ctx.r(ctx.insn.operands[0]));
+   ctx.println("{}.u32) & ~31;", ctx.r(ctx.insn.operands[1]));
+-  ctx.println("\tmemset((void*)REX_RAW_ADDR({}), 0, 32);", ctx.ea());
++  ctx.println("\tmemset((void*)REX_RAW_ADDR({}, 32), 0, 32);", ctx.ea());
+   return true;
+ }
+@@ -164,5 +164,5 @@ bool build_dcbzl(BuilderContext& ctx) {
+     ctx.print("{}.u32 + ", ctx.r(ctx.insn.operands[0]));
+   ctx.println("{}.u32) & ~127;", ctx.r(ctx.insn.operands[1]));
+-  ctx.println("\tmemset((void*)REX_RAW_ADDR({}), 0, 128);", ctx.ea());
++  ctx.println("\tmemset((void*)REX_RAW_ADDR({}, 128), 0, 128);", ctx.ea());
+   return true;
+ }

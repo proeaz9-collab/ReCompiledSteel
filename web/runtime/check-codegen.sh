@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+sdk_dir="${1:?Provide a ReXGlue SDK Git checkout}"
+sdk_rev=509ed5bffcffefbdf77ad7132db8dbc2dd570b32
+output_dir="${2:-$script_dir/build}"
+work_dir="$(mktemp -d)"
+trap 'rm -rf -- "$work_dir"' EXIT
+
+# Work on the pinned sources without modifying the caller's checkout.
+git -C "$sdk_dir" archive "$sdk_rev" resources/templates src/codegen/builders |
+    tar -x -C "$work_dir"
+(
+    cd "$work_dir"
+    git apply --check "$script_dir/rexglue-wasm-codegen.patch"
+    git apply "$script_dir/rexglue-wasm-codegen.patch"
+)
+
+python3 - "$work_dir/resources/templates/codegen" "$work_dir/rexglue_test_macros.h" <<'PY'
+from pathlib import Path
+import sys
+
+templates, output = map(Path, sys.argv[1:])
+pch = (templates / 'pch_h.inja').read_text()
+guest_memory = pch.split('// Memory Access\n', 1)[1].split('// Function Dispatch\n', 1)[0]
+indirect_call = (templates / '_indirect_call.inja').read_text()
+output.write_text(guest_memory + indirect_call)
+PY
+
+mkdir -p -- "$output_dir"
+"${EMXX:-em++}" -std=c++23 -Wall -Wextra -Werror -O2 -DREXGLUE_WASM_PAGED_MEMORY \
+    -I "$work_dir" -I "$script_dir" "$script_dir/guest_memory.cpp" "$script_dir/rexglue_memory_test.cpp" \
+    -o "$output_dir/rexglue_memory_test.html"
+node "$output_dir/rexglue_memory_test.js"
