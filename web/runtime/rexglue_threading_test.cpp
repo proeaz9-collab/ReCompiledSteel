@@ -31,6 +31,11 @@ int main() {
     worker->QueueUserCallback([&] {
         assert(current_thread_system_id() == worker_id);
         assert(count++ == 0);
+        Thread::GetCurrentThread()->QueueUserCallback([&] {
+            assert(current_thread_system_id() == worker_id);
+            assert(count++ == 2);
+        });
+        assert(count == 2);
     });
     worker->QueueUserCallback([&] {
         assert(current_thread_system_id() == worker_id);
@@ -46,6 +51,6 @@ int main() {
     }
     assert(previous == 1);
     assert(Wait(worker.get(), false, 1s) == WaitResult::kSuccess);
-    assert(count == 2);
+    assert(count == 3);
     std::puts("ReXGlue WebAssembly alertable callbacks and self-suspension passed");
 }

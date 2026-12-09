@@ -259,7 +259,7 @@ index fb794b2..32f271f 100644
  #include <cstdlib>
  #include <string>
 diff --git a/src/core/threading_posix.cpp b/src/core/threading_posix.cpp
-index 9ac8d15..c2adcfe 100644
+index 9ac8d15..a55f8a4 100644
 --- a/src/core/threading_posix.cpp
 +++ b/src/core/threading_posix.cpp
 @@ -9,7 +9,8 @@
@@ -436,19 +436,24 @@ index 9ac8d15..c2adcfe 100644
    }
 
    void QueueUserCallback(std::function<void()> callback) {
-@@ -859,6 +898,11 @@ class PosixCondition<Thread> : public PosixConditionBase {
-       has_pending_user_callbacks_.store(true, std::memory_order_release);
+@@ -868,7 +907,11 @@ class PosixCondition<Thread> : public PosixConditionBase {
+       return;
      }
 
+-#if defined(__APPLE__)
 +#if REX_PLATFORM_WEB
 +    // Alertable waits poll this queue in one-millisecond slices.
 +    // Web Workers cannot receive POSIX signal wakeups.
 +    return;
-+#else
-     // If the callback is queued on the current thread, don't self-signal.
-     // Alertable waits drain this queue in normal thread context.
-     if (pthread_equal(thread_, pthread_self())) {
-@@ -885,6 +929,7 @@ class PosixCondition<Thread> : public PosixConditionBase {
++#elif defined(__APPLE__)
+     // macOS has no sigqueue/pthread_sigqueue; pthread_kill delivers the signal
+     // without the sigval payload.
+     int result = pthread_kill(thread_, GetSystemSignal(SignalType::kThreadUserCallback));
+@@ -882,9 +925,11 @@ class PosixCondition<Thread> : public PosixConditionBase {
+     int result = pthread_sigqueue(thread_, GetSystemSignal(SignalType::kThreadUserCallback), value);
+ #endif
+ #endif
++#if !REX_PLATFORM_WEB
      if (result != 0) {
        REXSYS_WARN("QueueUserCallback: signal delivery failed ({})", result);
      }
