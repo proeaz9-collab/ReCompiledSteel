@@ -91,6 +91,36 @@ static void TestFloatingPointControl(PPCContext& ctx) {
     assert((ctx.fpscr.csr & PPCFPSCRRegister::FlushMask) != 0);
 }
 
+static void TestGuestFaults(uint8_t* base) {
+    rex::initialize_seh();
+    bool caught_read = false;
+    SEH_TRY {
+        (void)REX_LOAD_U32(0x82002000u);
+    } SEH_CATCH {
+        const auto& fault = rex::platform::seh_thread_state();
+        assert(fault.code == rex::SehException::ACCESS_VIOLATION);
+        assert(fault.info[0] == 0 && fault.info[1] == 0x82002000u);
+        caught_read = true;
+    } SEH_END
+    assert(caught_read && !rex::platform::seh_active());
+
+    REX_STORE_U8(0x82001FFFu, 0x7Au);
+    bool caught_write = false;
+    SEH_TRY {
+        SEH_TRY {
+            REX_STORE_U32(0x82001FFFu, 0x01234567u);
+        } SEH_CATCH {
+            const auto& fault = rex::platform::seh_thread_state();
+            assert(fault.info[0] == 1 && fault.info[1] == 0x82001FFFu);
+            SEH_RETHROW;
+        } SEH_END
+    } SEH_CATCH {
+        caught_write = true;
+    } SEH_END
+    assert(caught_write && !rex::platform::seh_active());
+    assert(REX_LOAD_U8(0x82001FFFu) == 0x7Au);
+}
+
 int main() {
     realsteel::web::GuestMemory memory;
     auto* base = realsteel::web::CodegenBase(memory);
@@ -121,5 +151,6 @@ int main() {
     assert(REX_MM_LOAD_U16(0x92000002u) == 0xFACEu);
     TestVectorInstructions(ctx);
     TestFloatingPointControl(ctx);
+    TestGuestFaults(base);
     std::puts("ReXGlue PowerPC context and generated memory macros passed");
 }

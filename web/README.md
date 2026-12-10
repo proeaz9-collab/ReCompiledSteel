@@ -72,7 +72,8 @@ The opt-in `runtime/rexglue-wasm-codegen.patch` redirects generated memory
 accesses to the paged backend, passes explicit lengths for raw accesses,
 and routes indirect calls through the SDK's resolver. It targets the
 same ReXGlue revision as the iPadOS build, `509ed5bffcffefbdf77ad7132db8dbc2dd570b32`.
-A host using it must add `web/runtime` to its include path, define
+Apply `runtime/rexglue-wasm-platform.patch` first. A host using paged
+memory must build with C++ exceptions, add `web/runtime` to its include path, define
 `REXGLUE_WASM_PAGED_MEMORY`, and pass `CodegenBase(memory)` to the entry
 point in place of the native memory base.
 
@@ -83,7 +84,10 @@ compile the patched macros and real ReXGlue PowerPC context with Wasm SIMD.
 The test uses mock MMIO and indirect-call handlers and leaves the SDK
 checkout untouched. Regenerate guest sources when using the patched
 generator. It emits distinct names for integer and floating-point SIMD masks
-because both share a native vector type in WebAssembly.
+because both share a native vector type in WebAssembly. An unmapped guest
+read or write inside a generated `SEH_TRY` scope raises an access
+violation with the guest address and operation. Host WebAssembly traps
+still terminate execution.
 
 The Wasm FPSCR implementation preserves guest control bits. WebAssembly
 arithmetic continues to use its fixed rounding and denormal behavior.

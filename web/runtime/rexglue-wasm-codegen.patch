@@ -1,22 +1,3 @@
-diff --git a/include/rex/platform.h b/include/rex/platform.h
-index e90418d..2975da2 100644
---- a/include/rex/platform.h
-+++ b/include/rex/platform.h
-@@ -36,4 +36,6 @@
- #define REX_PLATFORM_ANDROID 1
- #define REX_PLATFORM_LINUX 1
-+#elif defined(__EMSCRIPTEN__)
-+#define REX_PLATFORM_WEB 1
- #elif defined(__gnu_linux__)
- #define REX_PLATFORM_GNU_LINUX 1
-@@ -60,4 +62,7 @@
- #define REX_PLATFORM_LINUX 0
- #endif
-+#ifndef REX_PLATFORM_WEB
-+#define REX_PLATFORM_WEB 0
-+#endif
-
- #if defined(__clang__)
 diff --git a/include/rex/platform/fpscr.h b/include/rex/platform/fpscr.h
 index c2c4fd4..a7433d3 100644
 --- a/include/rex/platform/fpscr.h

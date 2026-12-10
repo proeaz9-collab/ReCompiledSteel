@@ -6,6 +6,8 @@
 #include <cstdlib>
 #include <string>
 
+#include <rex/platform/exceptions.h>
+
 namespace realsteel::web {
 
 // Generated functions retain the SDK's (PPCContext&, uint8_t*) signature.
@@ -24,16 +26,27 @@ inline GuestMemory& CodegenMemory(uint8_t* base) {
     std::abort();
 }
 
+[[noreturn]] inline void UnmappedGuestAccess(uint32_t address, unsigned size, bool writing) {
+    if (rex::platform::seh_active()) {
+        auto& fault = rex::platform::seh_thread_state();
+        fault.code = rex::SehException::ACCESS_VIOLATION;
+        fault.info[0] = writing ? 1 : 0;
+        fault.info[1] = address;
+        rex::platform::seh_rethrow();
+    }
+    MemoryFault(writing ? "unmapped write" : "unmapped read", address, size);
+}
+
 template <typename T>
 T LoadGuest(uint8_t* base, uint32_t address) {
     T value;
-    if (!CodegenMemory(base).Load(address, value)) MemoryFault("unmapped read", address, sizeof(T));
+    if (!CodegenMemory(base).Load(address, value)) UnmappedGuestAccess(address, sizeof(T), false);
     return value;
 }
 
 template <typename T>
 void StoreGuest(uint8_t* base, uint32_t address, T value) {
-    if (!CodegenMemory(base).Store(address, value)) MemoryFault("unmapped write", address, sizeof(T));
+    if (!CodegenMemory(base).Store(address, value)) UnmappedGuestAccess(address, sizeof(T), true);
 }
 
 inline uint8_t* PinGuest(uint8_t* base, uint32_t address, unsigned size) {
@@ -42,10 +55,10 @@ inline uint8_t* PinGuest(uint8_t* base, uint32_t address, unsigned size) {
 }
 
 inline std::string ReadGuestString(uint8_t* base, uint32_t address, unsigned size) {
-    if (size > (uint64_t{1} << 32) - address) MemoryFault("string wraps address space", address, size);
+    if (size > (uint64_t{1} << 32) - address) UnmappedGuestAccess(address, size, false);
     std::string text(size, '\0');
     if (!CodegenMemory(base).ReadBytes(address, {reinterpret_cast<uint8_t*>(text.data()), size})) {
-        MemoryFault("unmapped string read", address, size);
+        UnmappedGuestAccess(address, size, false);
     }
     return text;
 }

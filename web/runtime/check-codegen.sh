@@ -15,11 +15,12 @@ if [[ "$(git -C "$simde_dir" rev-parse HEAD)" != "$simde_rev" ]]; then
 fi
 
 # Work on the pinned sources without modifying the caller's checkout.
-git -C "$sdk_dir" archive "$sdk_rev" include/rex resources/templates src/codegen/builders |
+git -C "$sdk_dir" archive "$sdk_rev" CMakeLists.txt include/rex resources/templates src/codegen/builders \
+    src/core src/ui/CMakeLists.txt |
     tar -x -C "$work_dir"
 (
     cd "$work_dir"
-    git apply --check "$script_dir/rexglue-wasm-codegen.patch"
+    git apply "$script_dir/rexglue-wasm-platform.patch"
     git apply "$script_dir/rexglue-wasm-codegen.patch"
 )
 
@@ -35,8 +36,8 @@ output.write_text(guest_memory + indirect_call)
 PY
 
 mkdir -p -- "$output_dir"
-"${EMXX:-em++}" -std=c++23 -Wall -Wextra -Werror -O2 -msimd128 -DREXGLUE_WASM_PAGED_MEMORY \
+"${EMXX:-em++}" -std=c++23 -Wall -Wextra -Werror -O2 -msimd128 -fexceptions -DREXGLUE_WASM_PAGED_MEMORY \
     -isystem "$work_dir/include" -isystem "$simde_dir" -I "$work_dir" -I "$script_dir" \
-    "$script_dir/guest_memory.cpp" "$script_dir/rexglue_memory_test.cpp" \
+    "$script_dir/guest_memory.cpp" "$work_dir/src/core/seh_web.cpp" "$script_dir/rexglue_memory_test.cpp" \
     -o "$output_dir/rexglue_memory_test.html"
 node "$output_dir/rexglue_memory_test.js"

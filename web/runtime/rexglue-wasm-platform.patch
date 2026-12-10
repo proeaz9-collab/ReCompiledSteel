@@ -92,17 +92,26 @@ index 352af67..bfc54bd 100644
    ucontext_t context_{};
    std::vector<uint8_t> stack_;
 diff --git a/src/core/CMakeLists.txt b/src/core/CMakeLists.txt
-index 1ddafd0..ec37a89 100644
+index 1ddafd0..d26972f 100644
 --- a/src/core/CMakeLists.txt
 +++ b/src/core/CMakeLists.txt
-@@ -76,6 +76,12 @@ elseif(UNIX)
+@@ -69,13 +69,20 @@ elseif(UNIX)
+         memory_posix.cpp
+         platform/console_posix.cpp
+         platform/env_posix.cpp
+-        seh_posix.cpp
+         socket_posix.cpp
+         system_posix.cpp
+         threading_posix.cpp
      )
  endif()
 
 +if(EMSCRIPTEN)
-+    target_sources(rexcore PRIVATE fiber_web.cpp)
-+    target_compile_options(rexcore PUBLIC -pthread)
-+    target_link_options(rexcore INTERFACE -pthread -sASYNCIFY=1)
++    target_sources(rexcore PRIVATE fiber_web.cpp seh_web.cpp)
++    target_compile_options(rexcore PUBLIC -pthread $<$<COMPILE_LANGUAGE:CXX>:-fexceptions>)
++    target_link_options(rexcore INTERFACE -pthread -fexceptions -sASYNCIFY=1)
++elseif(UNIX)
++    target_sources(rexcore PRIVATE seh_posix.cpp)
 +endif()
 +
  # Xenos data-format layer (stateless; headers under include/rex/graphics/).
@@ -258,6 +267,47 @@ index fb794b2..32f271f 100644
 
  #include <cstdlib>
  #include <string>
+diff --git a/src/core/seh_web.cpp b/src/core/seh_web.cpp
+new file mode 100644
+index 0000000..3658832
+--- /dev/null
++++ b/src/core/seh_web.cpp
+@@ -0,0 +1,35 @@
++// WebAssembly structured exception state for checked guest operations.
++
++#include <rex/platform/exceptions.h>
++
++namespace rex::platform {
++namespace {
++thread_local SehThreadState thread_state;
++thread_local bool seh_enabled = false;
++}  // namespace
++
++SehThreadState& seh_thread_state() {
++  return thread_state;
++}
++
++int seh_filter(uint32_t, void*) {
++  // Generated WebAssembly code catches explicit SehException values.
++  return 0;
++}
++
++[[noreturn]] void seh_rethrow() {
++  if (thread_state.code == 0) {
++    std::terminate();
++  }
++  throw SehException(static_cast<SehException::Code>(thread_state.code), thread_state.info[1]);
++}
++
++void seh_initialize() {
++  g_seh_initialized.store(true, std::memory_order_relaxed);
++}
++
++bool& seh_active() {
++  return seh_enabled;
++}
++
++}  // namespace rex::platform
 diff --git a/src/core/threading_posix.cpp b/src/core/threading_posix.cpp
 index 9ac8d15..a55f8a4 100644
 --- a/src/core/threading_posix.cpp
