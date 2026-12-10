@@ -683,7 +683,11 @@ class Backend {
   ShaderLibrary shaders_;
   std::unordered_map<uint32_t, std::string> texture_paths_;
   std::unordered_map<uint32_t, std::string> texture_uploaded_path_;  // phys -> dump uploaded
-  std::unordered_map<uint64_t, uint32_t> texture_index_by_key_;  // (phys<<32)^hash -> heap (source mode)
+  struct UploadedTexture {
+    uint32_t index;
+    bool cube;
+  };
+  std::unordered_map<uint64_t, UploadedTexture> texture_index_by_key_;  // (phys<<32)^hash
   std::unordered_map<uint64_t, std::string> texture_paths_by_hash_;  // (phys<<32)^hash
   bool gamma_ramp_valid_ = false;   // v14 type-204 record seen
   float gamma_ramp_[3][256] = {};   // per-channel display ramp, 0..1
@@ -1999,8 +2003,13 @@ uint32_t Backend::UploadTexture(uint32_t phys, uint64_t hash) {
         rd != resolve_dsts_.end() && rd->second.image != VK_NULL_HANDLE;
     const auto kit = texture_index_by_key_.find(key);
     if (kit != texture_index_by_key_.end()) {
-      texture_indices_[phys] = overridden ? rd->second.heap_index : kit->second;
-      return texture_indices_[phys];
+      if (kit->second.cube) cube_indices_[phys] = kit->second.index;
+      if (overridden) {
+        texture_indices_[phys] = rd->second.heap_index;
+      } else if (!kit->second.cube) {
+        texture_indices_[phys] = kit->second.index;
+      }
+      return overridden ? rd->second.heap_index : kit->second.index;
     }
     DecodedTexture tex;
     const auto t_fetch = std::chrono::steady_clock::now();
@@ -2027,14 +2036,18 @@ uint32_t Backend::UploadTexture(uint32_t phys, uint64_t hash) {
     const uint32_t index = UploadDecoded(phys, tex, false, hash);
     if (missing && index != 0) bound_2d_[index].source = "missing-fallback";
     stat_tex_up_ns_ += uint64_t((std::chrono::steady_clock::now() - t_fetched).count());
+    const bool cube = tex.layers == 6;
     if (index == 0 && arena_grow_) {
       // The upload buffer ran out (it grows before the next frame): white
       // for this frame, uploaded again next frame instead of kept white.
-      return texture_indices_[phys] = 0;
+      auto& indices = cube ? cube_indices_ : texture_indices_;
+      indices[phys] = 0;
+      return 0;
     }
-    texture_index_by_key_[key] = index;
+    texture_index_by_key_[key] = {index, cube};
+    if (cube) cube_indices_[phys] = index;
     if (overridden) texture_indices_[phys] = rd->second.heap_index;
-    return texture_indices_[phys];
+    return overridden ? rd->second.heap_index : index;
   }
   const auto path = texture_paths_.find(phys);
   const std::string wanted = path == texture_paths_.end() ? std::string() : path->second;
@@ -2119,19 +2132,19 @@ bool Backend::ResetTextureHeap() {
   if (!StopForGpuError("vkDeviceWaitIdle", vkDeviceWaitIdle(device_))) return false;
   std::printf("[vk] texture heap reset (%u 2D / %u cube / %zu resolve targets)\n",
               texture_count_, cube_count_, resolve_dsts_.size());
-  for (VkImageView v : image_views_) vkDestroyImageView(device_, v, nullptr);
-  for (VkImage i : images_) vkDestroyImage(device_, i, nullptr);
-  for (VkDeviceMemory m : image_mems_) vkFreeMemory(device_, m, nullptr);
+  // Metal argument buffers must stop referring to the old images before
+  // those images are destroyed. The new fallback writes replace every slot.
+  for (size_t i = 0; i < images_.size(); ++i) {
+    retired_images_.push_back({images_[i], image_mems_[i], image_views_[i]});
+  }
   image_views_.clear();
   images_.clear();
   image_mems_.clear();
   for (auto& [phys, dst] : resolve_dsts_) {
-    if (dst.view) vkDestroyImageView(device_, dst.view, nullptr);
-    if (dst.image) vkDestroyImage(device_, dst.image, nullptr);
-    if (dst.memory) vkFreeMemory(device_, dst.memory, nullptr);
+    retired_images_.push_back({dst.image, dst.memory, dst.view});
   }
   resolve_dsts_.clear();
-  DestroyRetired();
+  if (options_.metal_layer == nullptr) DestroyRetired();
   texture_indices_.clear();
   cube_indices_.clear();
   texture_index_by_key_.clear();
@@ -3013,7 +3026,7 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
   texture_reload_ = false;
   if (heap_reset && !ResetTextureHeap()) return false;
   if (!retired_images_.empty() && !WaitFlight()) return false;
-  DestroyRetired(options_.metal_layer != nullptr);
+  if (!heap_reset) DestroyRetired(options_.metal_layer != nullptr);
   for (auto& [key, rt] : rt_pool_) {
     if (rt.ms_pending_samples != 0 && rt.ms_color != VK_NULL_HANDLE) {
       if (!WaitFlight()) return false;
@@ -3064,9 +3077,12 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
     gpu_info_[slot_].clear();
     GpuStamp(VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT);
   }
-  if (heap_reset && !UploadFallbacks()) {
-    window_open_ = false;
-    return false;
+  if (heap_reset) {
+    if (!UploadFallbacks()) {
+      window_open_ = false;
+      return false;
+    }
+    DestroyRetired();
   }
   // Picture shapes other than 16:9: frames that render the 3D scene (they
   // run a scene composite) show more of it outside the 16:9 band. Screens
@@ -3235,38 +3251,50 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
     const bool full_frame = vp_w >= 1200 && vp_h >= 600 && vp_h <= kHeight;
     cur_rt = GetRt(full_frame ? 0 : cur_key, vp_x + vp_w, vp_y + vp_h);
     if (cur_rt == nullptr) return;
-    // Color to attachment layout.
-    if (cur_rt->layout != VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL) {
-      VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
-      barrier.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-      barrier.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
-      barrier.dstStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
-      barrier.dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT |
-                              VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT;
-      barrier.oldLayout = cur_rt->layout;
-      barrier.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-      barrier.image = cur_rt->color;
-      barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-      VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-      dep.imageMemoryBarrierCount = 1;
-      dep.pImageMemoryBarriers = &barrier;
-      vkCmdPipelineBarrier2(cmd_, &dep);
-      cur_rt->layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    // Dynamic rendering does not synchronize a previous pass's attachment
+    // stores with these load/clear operations, even if the layout is unchanged.
+    constexpr auto color_stage = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+    constexpr auto depth_stages = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT |
+                                  VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+    constexpr auto color_access = VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT |
+                                   VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+    constexpr auto depth_access = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                                   VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    VkImageMemoryBarrier2 attachments[2] = {};
+    auto& color = attachments[0];
+    color.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+    color.oldLayout = cur_rt->layout;
+    color.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    color.dstStageMask = color_stage;
+    color.dstAccessMask = color_access;
+    color.image = cur_rt->color;
+    color.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    if (color.oldLayout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL) {
+      color.srcStageMask = color_stage;
+      color.srcAccessMask = color_access;
+    } else if (color.oldLayout == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL) {
+      color.srcStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+      color.srcAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
     }
-    if (!cur_rt->depth_ready) {
-      VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
-      barrier.dstStageMask = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT;
-      barrier.dstAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-      barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-      barrier.newLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
-      barrier.image = cur_rt->depth;
-      barrier.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
-      VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-      dep.imageMemoryBarrierCount = 1;
-      dep.pImageMemoryBarriers = &barrier;
-      vkCmdPipelineBarrier2(cmd_, &dep);
-      cur_rt->depth_ready = true;
+    auto& depth = attachments[1];
+    depth.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+    depth.oldLayout = cur_rt->depth_ready ? VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL
+                                         : VK_IMAGE_LAYOUT_UNDEFINED;
+    depth.newLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+    depth.dstStageMask = depth_stages;
+    depth.dstAccessMask = depth_access;
+    depth.image = cur_rt->depth;
+    depth.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
+    if (cur_rt->depth_ready) {
+      depth.srcStageMask = depth_stages;
+      depth.srcAccessMask = depth_access;
     }
+    VkDependencyInfo attachment_dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    attachment_dep.imageMemoryBarrierCount = 2;
+    attachment_dep.pImageMemoryBarriers = attachments;
+    vkCmdPipelineBarrier2(cmd_, &attachment_dep);
+    cur_rt->layout = color.newLayout;
+    cur_rt->depth_ready = true;
 
     // Multisampling (v14): the pass renders into the MS images and resolves
     // into the single-sample ones at its end.
@@ -4443,8 +4471,10 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
     // Transition src RT -> TRANSFER_SRC, dst -> TRANSFER_DST.
     VkImageMemoryBarrier2 barriers[2] = {};
     barriers[0].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
-    barriers[0].srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
-    barriers[0].srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+    barriers[0].srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT |
+                                VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+    barriers[0].srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT |
+                                 VK_ACCESS_2_TRANSFER_READ_BIT;
     barriers[0].dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
     barriers[0].dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
     barriers[0].oldLayout = cur_rt->layout;

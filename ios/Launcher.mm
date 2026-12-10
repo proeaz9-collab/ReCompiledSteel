@@ -234,7 +234,8 @@ UIButton* Button(NSString* title, BOOL prominent) {
     @autoreleasepool {
       std::string error;
       double last = -1;
-      std::ofstream install_log(plan.dest.parent_path() / "install.log", std::ios::trunc);
+      const auto log_path = plan.dest.parent_path() / "install.log";
+      std::ofstream install_log(log_path, std::ios::trunc);
       install_log << "Install started\n" << std::flush;
       bool ok = false;
       try {
@@ -264,12 +265,15 @@ UIButton* Button(NSString* title, BOOL prominent) {
       }
       if (ok && error.empty()) install_log << "Install completed\n";
       else install_log << "Install failed: " << error << '\n';
-      install_log.flush();
+      install_log.close();
       NSString* message = ok && error.empty() ? @"Installation complete."
           : Text(error.empty() ? "Installation failed." : error);
       dispatch_async(dispatch_get_main_queue(), ^{
+        std::ofstream ui_log(log_path, std::ios::app);
+        ui_log << "Refreshing launcher after install\n" << std::flush;
         [self refresh];
         self->status_.text = message;
+        ui_log << "Launcher refreshed, Play enabled=" << (self->play_.enabled ? 1 : 0) << '\n';
       });
     }
   });
