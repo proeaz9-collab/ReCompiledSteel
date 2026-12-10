@@ -4470,8 +4470,11 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
     copy.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     copy.extent = {SW(std::min(cur_rt->width, dst.width)),
                    SH(std::min(cur_rt->height, dst.height)), 1};
-    if (copy.extent.width < SW(dst.width) || copy.extent.height < SH(dst.height)) {
-      // A later composite can sample outside the copied region.
+    const bool partial_copy = copy.extent.width < SW(dst.width) ||
+                              copy.extent.height < SH(dst.height);
+    if (dst.layout == VK_IMAGE_LAYOUT_UNDEFINED && partial_copy) {
+      // Initialize padding before the first partial copy. Later copies
+      // retain texels from prior passes that they do not overwrite.
       const VkClearColorValue clear{};
       vkCmdClearColorImage(cmd_, dst.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                            &clear, 1, &barriers[1].subresourceRange);
