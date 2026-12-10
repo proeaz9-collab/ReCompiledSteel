@@ -131,6 +131,13 @@ the pinned FFmpeg submodule with Emscripten and verifies that the resulting
 the check. Set `REXGLUE_WEB_FFMPEG_ROOT` to that output directory when
 configuring the WebAssembly SDK with CMake.
 
+### SDL browser surface
+
+The WebAssembly SDL window exposes a `WebCanvasSurface` with its canvas
+selector and physical pixel dimensions. A browser graphics provider can
+use this surface to present frames. The SDK's native Vulkan provider
+still needs a WebGPU replacement for browser presentation.
+
 ## WebGPU presentation
 
 The browser build reuses the C++ Xenos texture decoder from the native

@@ -120,6 +120,71 @@ index 536f710..2d06103 100644
  struct RENDERDOC_API_1_0_0;
  #else
  #include <renderdoc_app.h>
+diff --git a/include/rex/ui/surface.h b/include/rex/ui/surface.h
+index a302000..7fb1108 100644
+--- a/include/rex/ui/surface.h
++++ b/include/rex/ui/surface.h
+@@ -36,6 +36,7 @@ class Surface {
+     kTypeIndex_Win32Hwnd,
+     // macOS — CAMetalLayer presented via MoltenVK (VK_EXT_metal_surface).
+     kTypeIndex_CAMetalLayer,
++    kTypeIndex_WebCanvas,
+   };
+   using TypeFlags = uint32_t;
+   enum : TypeFlags {
+@@ -44,6 +45,7 @@ class Surface {
+     kTypeFlag_XcbWindow = TypeFlags(1) << kTypeIndex_XcbWindow,
+     kTypeFlag_Win32Hwnd = TypeFlags(1) << kTypeIndex_Win32Hwnd,
+     kTypeFlag_CAMetalLayer = TypeFlags(1) << kTypeIndex_CAMetalLayer,
++    kTypeFlag_WebCanvas = TypeFlags(1) << kTypeIndex_WebCanvas,
+   };
+
+   Surface(const Surface& surface) = delete;
+diff --git a/include/rex/ui/surface_web.h b/include/rex/ui/surface_web.h
+new file mode 100644
+index 0000000..ddb7470
+--- /dev/null
++++ b/include/rex/ui/surface_web.h
+@@ -0,0 +1,39 @@
++#pragma once
++
++#include <string>
++
++#include <SDL3/SDL.h>
++
++#include <rex/ui/surface.h>
++
++namespace rex::ui {
++
++class WebCanvasSurface final : public Surface {
++ public:
++  explicit WebCanvasSurface(SDL_Window* window)
++      : window_(window),
++        selector_(SDL_GetStringProperty(SDL_GetWindowProperties(window),
++                                        SDL_PROP_WINDOW_EMSCRIPTEN_CANVAS_ID_STRING, "#canvas")) {}
++
++  TypeIndex GetType() const override { return kTypeIndex_WebCanvas; }
++  const std::string& canvas_selector() const { return selector_; }
++
++ protected:
++  bool GetSizeImpl(uint32_t& width, uint32_t& height) const override {
++    int pixel_width = 0;
++    int pixel_height = 0;
++    if (!SDL_GetWindowSizeInPixels(window_, &pixel_width, &pixel_height) ||
++        pixel_width <= 0 || pixel_height <= 0) {
++      return false;
++    }
++    width = static_cast<uint32_t>(pixel_width);
++    height = static_cast<uint32_t>(pixel_height);
++    return true;
++  }
++
++ private:
++  SDL_Window* window_;
++  std::string selector_;
++};
++
++}  // namespace rex::ui
 diff --git a/src/core/CMakeLists.txt b/src/core/CMakeLists.txt
 index 1ddafd0..d26972f 100644
 --- a/src/core/CMakeLists.txt
@@ -718,9 +783,18 @@ index 9ac8d15..a55f8a4 100644
 +
  }  // namespace rex::thread
 diff --git a/src/ui/CMakeLists.txt b/src/ui/CMakeLists.txt
-index 5bd3dc5..efdcd97 100644
+index 5bd3dc5..b4c2dc4 100644
 --- a/src/ui/CMakeLists.txt
 +++ b/src/ui/CMakeLists.txt
+@@ -72,7 +72,7 @@ elseif(APPLE)
+     set(REXUI_PLATFORM_SOURCES
+         surface_mac.cpp
+     )
+-else()
++elseif(NOT EMSCRIPTEN)
+     set(REXUI_PLATFORM_SOURCES
+         surface_gnulinux.cpp
+     )
 @@ -146,7 +146,7 @@ if(REXGLUE_USE_VULKAN)
  endif()
 
@@ -745,6 +819,30 @@ index e1a5287..6b03666 100644
    // Keep RenderDoc optional and simply report "not connected" on this platform.
    return nullptr;
  #else
+diff --git a/src/ui/window_sdl.cpp b/src/ui/window_sdl.cpp
+index 2251429..f4ca60c 100644
+--- a/src/ui/window_sdl.cpp
++++ b/src/ui/window_sdl.cpp
+@@ -35,6 +35,8 @@
+ #include <SDL3/SDL_metal.h>
+
+ #include <rex/ui/surface_mac.h>
++#elif REX_PLATFORM_WEB
++#include <rex/ui/surface_web.h>
+ #else
+ #include <X11/Xlib-xcb.h>
+ #include <rex/ui/surface_gnulinux.h>
+@@ -398,6 +400,10 @@ std::unique_ptr<Surface> WindowSDL::CreateSurfaceImpl(Surface::TypeFlags allowed
+       SDL_Metal_DestroyView(metal_view);
+     }
+   }
++#elif REX_PLATFORM_WEB
++  if (allowed_types & Surface::kTypeFlag_WebCanvas) {
++    return std::make_unique<WebCanvasSurface>(sdl_window_);
++  }
+ #else
+   SDL_PropertiesID props = SDL_GetWindowProperties(sdl_window_);
+   if (allowed_types & Surface::kTypeFlag_WaylandSurface) {
 diff --git a/thirdparty/CMakeLists.txt b/thirdparty/CMakeLists.txt
 index f527be5..1188d20 100644
 --- a/thirdparty/CMakeLists.txt
