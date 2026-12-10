@@ -117,8 +117,9 @@ in order during alertable waits, and can suspend and resume itself through
 the thread state condition variable. The browser backend rejects suspension
 of a different running worker until the guest exposes cooperative safe
 points. Actions builds the SDK runtime as a wasm64 static archive with Vulkan
-disabled. The archive is ready for linking tests. Running game code still
-requires a host with a browser-compatible guest allocator and graphics backend.
+disabled, using `runtime/rexglue-wasm-runtime.patch` after the platform and
+codegen patches. Running game code still requires a host with a
+browser-compatible guest allocator and graphics backend.
 
 `runtime/check-dynlib.sh /path/to/rexglue-sdk` builds a small WebAssembly side
 module and calls an exported function through ReXGlue's `DynamicLibrary`.

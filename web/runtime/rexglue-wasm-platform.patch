@@ -1,20 +1,11 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 9b3cdf5..ec8cc3f 100644
+index 9b3cdf5..2baefab 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -42,7 +42,7 @@ else()
-     option(REXGLUE_USE_VULKAN "Enable Vulkan graphics backend" ON)
- endif()
- 
--if(NOT REXGLUE_USE_D3D12 AND NOT REXGLUE_USE_VULKAN)
-+if(NOT EMSCRIPTEN AND NOT REXGLUE_USE_D3D12 AND NOT REXGLUE_USE_VULKAN)
-     message(FATAL_ERROR "At least one graphics backend must be enabled (REXGLUE_USE_D3D12 or REXGLUE_USE_VULKAN)")
- endif()
- 
 @@ -114,7 +114,7 @@ function(rex_config_postfix target)
          RELWITHDEBINFO_POSTFIX "${CMAKE_RELWITHDEBINFO_POSTFIX}")
  endfunction()
- 
+
 -if(NOT WIN32)
 +if(NOT WIN32 AND NOT EMSCRIPTEN)
      # Use appropriate code model based on architecture
@@ -874,92 +865,3 @@ index f527be5..1188d20 100644
  set(FFMPEG_DIR "${CMAKE_CURRENT_SOURCE_DIR}/FFmpeg")
 
  # Overlay generated FFmpeg list files
-diff --git a/src/kernel/xam/xam_net.cpp b/src/kernel/xam/xam_net.cpp
-index 58e36a4..f3b8817 100644
---- a/src/kernel/xam/xam_net.cpp
-+++ b/src/kernel/xam/xam_net.cpp
-@@ -14,10 +14,6 @@
- 
- #include <cstring>
- 
--#if REX_PLATFORM_MAC
--#include <sys/select.h>
--#endif
--
- #include <rex/chrono/clock.h>
- #include <rex/kernel/xam/module.h>
- #include <rex/kernel/xam/private.h>
-@@ -37,10 +33,11 @@
- // NOTE: must be included last as it expects windows.h to already be included.
- #define _WINSOCK_DEPRECATED_NO_WARNINGS  // inet_addr
- #include <winsock2.h>                    // NOLINT(build/include_order)
--#elif REX_PLATFORM_LINUX || REX_PLATFORM_MAC
-+#elif REX_PLATFORM_LINUX || REX_PLATFORM_MAC || REX_PLATFORM_WEB
- #include <arpa/inet.h>
- #include <netinet/in.h>
- #include <netinet/ip.h>
-+#include <sys/select.h>
- #include <sys/socket.h>
- #endif
- 
-diff --git a/src/system/CMakeLists.txt b/src/system/CMakeLists.txt
-index fc46d86..5d210a4 100644
---- a/src/system/CMakeLists.txt
-+++ b/src/system/CMakeLists.txt
-@@ -48,7 +48,11 @@ set(REXSYSTEM_SOURCES
-     xex_module.cpp
- )
- 
--add_library(rexruntime SHARED ${REXSYSTEM_SOURCES})
-+if(EMSCRIPTEN)
-+    add_library(rexruntime STATIC ${REXSYSTEM_SOURCES})
-+else()
-+    add_library(rexruntime SHARED ${REXSYSTEM_SOURCES})
-+endif()
- add_library(rex::runtime ALIAS rexruntime)
- add_library(rex::system ALIAS rexruntime)
- add_library(rex::kernel ALIAS rexruntime)
-diff --git a/src/system/mmio_handler.cpp b/src/system/mmio_handler.cpp
-index 2b93005..091fb78 100644
---- a/src/system/mmio_handler.cpp
-+++ b/src/system/mmio_handler.cpp
-@@ -47,10 +47,12 @@ std::unique_ptr<MMIOHandler> MMIOHandler::Install(uint8_t* virtual_membase,
-       virtual_membase, physical_membase, membase_end, host_to_guest_virtual,
-       host_to_guest_virtual_context, access_violation_callback, access_violation_callback_context));
- 
-+#if !REX_PLATFORM_WEB
-   // Install exception handler for memory coherence (SharedMemory write tracking).
-   // Note: MMIO operations are handled at the recompiler level via REX_MM_LOAD/STORE
-   // macros that call CheckLoad/CheckStore directly.
-   arch::ExceptionHandler::Install(ExceptionCallbackThunk, handler.get());
-+#endif
- 
-   global_handler_ = handler.get();
-   return handler;
-@@ -70,7 +72,9 @@ MMIOHandler::MMIOHandler(uint8_t* virtual_membase, uint8_t* physical_membase, ui
-       access_violation_callback_context_(access_violation_callback_context) {}
- 
- MMIOHandler::~MMIOHandler() {
-+#if !REX_PLATFORM_WEB
-   arch::ExceptionHandler::Uninstall(ExceptionCallbackThunk, this);
-+#endif
- 
-   if (global_handler_ == this) {
-     global_handler_ = nullptr;
-@@ -123,6 +127,9 @@ bool MMIOHandler::CheckStore(uint32_t virtual_address, uint32_t value) {
-   return false;
- }
- 
-+// WebAssembly uses the recompiled MMIO calls above. It cannot resume a host
-+// load or store by rewriting CPU registers after a memory fault.
-+#if !REX_PLATFORM_WEB
- bool MMIOHandler::TryDecodeLoadStore(const uint8_t* p, DecodedLoadStore& decoded_out) {
-   std::memset(&decoded_out, 0, sizeof(decoded_out));
- #if REX_ARCH_AMD64
-@@ -526,4 +533,6 @@ bool MMIOHandler::ExceptionCallback(arch::Exception* ex) {
-   return true;
- }
- 
-+#endif  // !REX_PLATFORM_WEB
-+
- }  // namespace rex::runtime
