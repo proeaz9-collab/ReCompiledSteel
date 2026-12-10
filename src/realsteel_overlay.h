@@ -101,6 +101,6 @@ RowView AchievementRow(int page, int row);
 
 // Renderer thread, once per presented frame: hands the renderer the latest
 // recorded overlay and schedules the next UI-thread tick.
-void Pump(rs::vk::Renderer& renderer, double fps);
+void Pump(rs::vk::Renderer& renderer, double fps, bool restore_textures = false);
 
 }  // namespace realsteel::overlay

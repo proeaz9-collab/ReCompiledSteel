@@ -255,6 +255,7 @@ class Renderer {
   bool RenderToBmp(const rs::capture::FrameData& frame, const std::string& path);
   // Window mode: false once the user closed the window.
   bool WindowOpen() const;
+  bool DeviceLost() const;
   // Per-pass debugger for the next frames: dump every pass's colour
   // attachment into |dir| (empty: off). Same output as --vkdumppasses.
   void SetDumpPassesDir(const std::string& dir);

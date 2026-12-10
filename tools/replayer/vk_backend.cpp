@@ -554,6 +554,7 @@ class Backend {
 
  public:
   bool WindowOpen() const { return window_open_; }
+  bool DeviceLost() const { return gpu_error_ == VK_ERROR_DEVICE_LOST; }
   // Resolution scale (RenderOptions::resolution_scale). RtEntry / ResolveDst
   // sizes and all viewport maths stay in guest pixels; Vulkan extents are
   // multiplied by this.
@@ -727,6 +728,7 @@ class Backend {
       }
       std::fflush(stdout);
     }
+    if (!gpu_failed_) gpu_error_ = result;
     gpu_failed_ = true;
     window_open_ = false;
     return false;
@@ -750,6 +752,7 @@ class Backend {
     return true;
   }
   bool gpu_failed_ = false;
+  VkResult gpu_error_ = VK_SUCCESS;
   bool recording_ = false;  // between the start of a frame's record and its submit
   uint64_t stall_ns_ = 0, stall_count_ = 0;
 
@@ -857,7 +860,10 @@ class Backend {
   // (textures, cube maps, resolve targets) is dropped and re-uploaded on
   // demand — one hitch and one lost frame of glow feedback.
   bool ResetTextureHeap();
-  void UploadFallbacks();
+  bool UploadFallbacks();
+  void WriteFallbackDescriptors(uint32_t set, uint32_t first, uint32_t count, VkImageView view);
+  VkImageView white_2d_ = VK_NULL_HANDLE;
+  VkImageView white_cube_ = VK_NULL_HANDLE;
   void DestroyRt(RtEntry& rt);
   uint64_t frame_counter_ = 0;
   // Keyed by the guest RT surface pointer (SetRenderTargetOrDS payload +16):
@@ -899,13 +905,17 @@ class Backend {
     VkImage image;
     VkDeviceMemory memory;
     VkImageView view;
+    uint32_t descriptor_index = UINT32_MAX;
   };
   std::vector<RetiredImage> retired_images_;
   RetiredImage volume_fallback_{};
   ResolveDst* EnsureResolveDst(uint32_t phys, uint32_t width, uint32_t height,
                                VkFormat format, VkImageAspectFlags aspect);
-  void DestroyRetired() {
+  void DestroyRetired(bool replace_descriptors = false) {
     for (const RetiredImage& r : retired_images_) {
+      if (replace_descriptors && r.descriptor_index != UINT32_MAX) {
+        WriteFallbackDescriptors(0, r.descriptor_index, 1, white_2d_);
+      }
       if (r.view) vkDestroyImageView(device_, r.view, nullptr);
       if (r.image) vkDestroyImage(device_, r.image, nullptr);
       if (r.memory) vkFreeMemory(device_, r.memory, nullptr);
@@ -975,7 +985,7 @@ Backend::ResolveDst* Backend::EnsureResolveDst(uint32_t phys, uint32_t width,
       std::printf("[vk] resolve %08X: %ux%u format %d -> %ux%u format %d\n",
                   phys, dst.width, dst.height, int(dst.format), width, height, int(format));
     }
-    retired_images_.push_back({dst.image, dst.memory, dst.view});
+    retired_images_.push_back({dst.image, dst.memory, dst.view, dst.heap_index});
   }
   dst = replacement;
   texture_indices_[phys] = dst.heap_index;
@@ -2039,7 +2049,21 @@ uint32_t Backend::UploadTexture(uint32_t phys, uint64_t hash) {
   return UploadDecoded(phys, tex);
 }
 
-void Backend::UploadFallbacks() {
+void Backend::WriteFallbackDescriptors(uint32_t set, uint32_t first, uint32_t count,
+                                       VkImageView view) {
+  if (count == 0) return;
+  const VkDescriptorImageInfo fallback{VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+  const std::vector<VkDescriptorImageInfo> images(count, fallback);
+  VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+  write.dstSet = sets_[set];
+  write.dstArrayElement = first;
+  write.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+  write.descriptorCount = count;
+  write.pImageInfo = images.data();
+  vkUpdateDescriptorSets(device_, 1, &write, 0, nullptr);
+}
+
+bool Backend::UploadFallbacks() {
   UploadTexture(0);  // heap index 0 = white fallback (missing dumps)
   {
     // Heap index 1 = black: what an unbound sampler slot reads (id 0). v9
@@ -2060,6 +2084,17 @@ void Backend::UploadFallbacks() {
     white.rgba.assign(4, 0xFF);
     UploadDecoded(0, white, true);
   }
+  if (gpu_failed_ || texture_count_ != 2 || !white_2d_ || !white_cube_ || !volume_fallback_.view) {
+    return false;
+  }
+  if (options_.metal_layer) {
+    // Keep Metal's argument buffers populated, including slots that dropped
+    // their textures during a heap reset.
+    WriteFallbackDescriptors(0, texture_count_, kMaxTextures - texture_count_, white_2d_);
+    WriteFallbackDescriptors(1, 1, kMaxCubeTextures - 1, volume_fallback_.view);
+    WriteFallbackDescriptors(2, cube_count_, kMaxCubeTextures - cube_count_, white_cube_);
+  }
+  return true;
 }
 
 bool Backend::ResetTextureHeap() {
@@ -2087,6 +2122,7 @@ bool Backend::ResetTextureHeap() {
   frame_sized_textures_.clear();
   texture_count_ = 0;
   cube_count_ = 0;
+  white_2d_ = white_cube_ = VK_NULL_HANDLE;
   return true;
 }
 
@@ -2318,9 +2354,11 @@ uint32_t Backend::UploadDecoded(uint32_t phys, const DecodedTexture& full, bool 
   if (volume) return index;
   if (cube) {
     if (phys != 0) cube_indices_[phys] = index;
+    else if (index == 0) white_cube_ = view;
     std::printf("[vk] cube texture %08X %ux%u -> cube heap %u\n", phys, tex.width,
                 tex.height, index);
   } else {
+    if (phys == 0 && index == 0) white_2d_ = view;
     texture_indices_[phys] = index;
   }
   return index;
@@ -2781,8 +2819,7 @@ bool Backend::Init(const RenderOptions& options) {
   // Fallback textures live at fixed heap indices; upload them once.
   VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
   VK_CHECK(vkBeginCommandBuffer(cmd_, &begin));
-  UploadFallbacks();
-  if (!volume_fallback_.image) return false;
+  if (!UploadFallbacks()) return false;
   VK_CHECK(vkEndCommandBuffer(cmd_));
   {
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
@@ -2937,7 +2974,7 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
   texture_reload_ = false;
   if (heap_reset && !ResetTextureHeap()) return false;
   if (!retired_images_.empty() && !WaitFlight()) return false;
-  DestroyRetired();
+  DestroyRetired(options_.metal_layer != nullptr);
   for (auto& [key, rt] : rt_pool_) {
     if (rt.ms_pending_samples != 0 && rt.ms_color != VK_NULL_HANDLE) {
       if (!WaitFlight()) return false;
@@ -2988,7 +3025,10 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
     gpu_info_[slot_].clear();
     GpuStamp(VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT);
   }
-  if (heap_reset) UploadFallbacks();
+  if (heap_reset && !UploadFallbacks()) {
+    window_open_ = false;
+    return false;
+  }
   // Picture shapes other than 16:9: frames that render the 3D scene (they
   // run a scene composite) show more of it outside the 16:9 band. Screens
   // without 3D are composed for 16:9 - backdrops spill into the extra strips
@@ -3403,12 +3443,13 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
     const VkFormat dst_format = direct ? VK_FORMAT_D32_SFLOAT : VK_FORMAT_R32_SFLOAT;
     const VkImageAspectFlags dst_aspect =
         direct ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
-    ResolveDst* target = EnsureResolveDst(phys, w, h, dst_format, dst_aspect);
-    if (!target) return;
-    ResolveDst& dst = *target;
-    if (dst.depth_frame == frame_counter_ && dst.depth_pass == pass_index &&
-        dst.depth_src == rt) {
-      return;  // same depth already copied, nothing rendered since
+    if (const auto previous = resolve_dsts_.find(phys); previous != resolve_dsts_.end()) {
+      const ResolveDst& dst = previous->second;
+      if (dst.width == w && dst.height == h && dst.format == dst_format &&
+          dst.depth_frame == frame_counter_ && dst.depth_pass == pass_index &&
+          dst.depth_src == rt) {
+        return;
+      }
     }
     // Metal uses a separate range for each depth copy. Several depth resolves
     // can be recorded back to back on the robot selection screen.
@@ -3418,6 +3459,9 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
     const VkDeviceSize at =
         stage_in_arena ? Alloc(VkDeviceSize(SW(w)) * (SH(h)) * 4, 16) : 0;
     if (at == VkDeviceSize(-1)) return;
+    ResolveDst* target = EnsureResolveDst(phys, w, h, dst_format, dst_aspect);
+    if (!target) return;
+    ResolveDst& dst = *target;
     dst.depth_frame = frame_counter_;
     dst.depth_pass = pass_index;
     dst.depth_src = rt;
@@ -3932,7 +3976,7 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
         // attachment's depth (the scene), not the last-drawn target: by the
         // time the composite runs, that is the 320x180 blur target, whose
         // depth is 1.0 everywhere (= "far": full fog + full DOF blur).
-        copy_depth_to(final_rt, id, kWidth, kHeight);
+        if (!options_.no_depth_resolves) copy_depth_to(final_rt, id, kWidth, kHeight);
         front_done[id] = true;
       } else if (is_scene_copy) {
         RtEntry* keep = last_draw_rt;
@@ -6480,6 +6524,7 @@ bool Renderer::Render(const FrameData& frame, std::vector<uint8_t>& rgba,
   return AsBackend(backend_)->RenderFrame(frame, rgba, want_rgba);
 }
 bool Renderer::WindowOpen() const { return AsBackend(backend_)->WindowOpen(); }
+bool Renderer::DeviceLost() const { return AsBackend(backend_)->DeviceLost(); }
 void Renderer::SetDumpPassesDir(const std::string& dir) {
   AsBackend(backend_)->SetDumpPassesDir(dir);
 }

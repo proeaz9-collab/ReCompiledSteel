@@ -503,6 +503,9 @@ void SaveSettings() {
 
 std::mutex g_mutex;  // guards the three below
 std::vector<rs::vk::OverlayTextureOp> g_texture_ops;
+#if defined(__APPLE__) && TARGET_OS_IOS
+std::map<uint32_t, rs::vk::OverlayTextureOp> g_live_textures;
+#endif
 std::shared_ptr<const rs::vk::OverlayFrame> g_frame;
 bool g_frame_dirty = false;
 
@@ -2369,11 +2372,23 @@ bool OnGuestPad(uint16_t buttons, int16_t thumb_lx, int16_t thumb_ly) {
   return false;
 }
 
-void Pump(rs::vk::Renderer& renderer, double fps) {
+void Pump(rs::vk::Renderer& renderer, double fps, bool restore_textures) {
   g_fps.store(float(fps));
   {
     std::lock_guard<std::mutex> lock(g_mutex);
+#if defined(__APPLE__) && TARGET_OS_IOS
+    if (restore_textures) {
+      for (const auto& entry : g_live_textures) renderer.QueueOverlayTexture(entry.second);
+      g_frame_dirty = true;
+    }
+#else
+    (void)restore_textures;
+#endif
     for (rs::vk::OverlayTextureOp& op : g_texture_ops) {
+#if defined(__APPLE__) && TARGET_OS_IOS
+      if (op.rgba.empty()) g_live_textures.erase(op.id);
+      else g_live_textures.insert_or_assign(op.id, op);
+#endif
       renderer.QueueOverlayTexture(std::move(op));
     }
     g_texture_ops.clear();

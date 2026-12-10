@@ -551,6 +551,8 @@ void WorkerMain() {
   Handoff in;
   std::vector<uint8_t>& bytes = in.bytes;
   uint64_t last_seq = 0;
+  bool metal_recovery_attempted = false;
+  bool restore_overlay = false;
   while (!g_failed.load()) {
     {
       std::unique_lock<std::mutex> lock(g_handoff_mutex);
@@ -670,7 +672,7 @@ void WorkerMain() {
     renderer->SetLiveOptions(
         internal_w, internal_h, REXCVAR_GET(realsteel_native_stretch),
         static_cast<float>(REXCVAR_GET(realsteel_native_gamma)),
-        !REXCVAR_GET(realsteel_native_dof));
+        metal_recovery_attempted || !REXCVAR_GET(realsteel_native_dof));
     {
       // Frames over the last ~half second (2026-10-12: a running average of
       // 1/frame time reads high whenever frame times vary - 61-62 at a true
@@ -683,7 +685,8 @@ void WorkerMain() {
       const double span = std::chrono::duration<double>(now - stamps.front()).count();
       if (stamps.size() > 2 && span > 0.0) fps_smooth = double(stamps.size() - 1) / span;
     }
-    realsteel::overlay::Pump(*renderer, fps_smooth);
+    realsteel::overlay::Pump(*renderer, fps_smooth, restore_overlay);
+    restore_overlay = false;
     // A file named render_all turns the skipping off (screens that draw
     // parts of themselves once and keep them - lobby, versus - and the
     // surfaces a fight carries from frame to frame need every frame drawn).
@@ -793,7 +796,23 @@ void WorkerMain() {
     render_ns += uint64_t((std::chrono::steady_clock::now() - t_render).count());
     if (dump_this) renderer->SetDumpPassesDir(std::string());
     if (!rendered) {
-      if (!renderer->WindowOpen()) {
+      const bool stopped = !renderer->WindowOpen();
+      if (options.metal_layer && renderer->DeviceLost() && !metal_recovery_attempted &&
+          !g_failed.load()) {
+        metal_recovery_attempted = true;
+        options.no_depth_resolves = true;
+        options.no_dof = true;
+        REXLOG_WARN("[native-present] rebuilding the lost Metal device with depth copies disabled");
+        renderer.reset();
+        renderer = std::make_unique<rs::vk::Renderer>();
+        if (renderer->Init(options)) {
+          restore_overlay = true;
+          REXLOG_INFO("[native-present] Metal renderer rebuilt");
+          continue;
+        }
+        REXLOG_ERROR("[native-present] Metal renderer could not be rebuilt");
+      }
+      if (stopped) {
         {
           std::lock_guard<std::mutex> lock(g_handoff_mutex);
           g_failed.store(true);
