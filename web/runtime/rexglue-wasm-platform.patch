@@ -58,6 +58,22 @@ index e90418d..078b9e3 100644
  #ifndef REX_PLATFORM_MAC
  #define REX_PLATFORM_MAC 0
  #endif
+diff --git a/include/rex/platform/dynlib.h b/include/rex/platform/dynlib.h
+index e3fc40d..69a764d 100644
+--- a/include/rex/platform/dynlib.h
++++ b/include/rex/platform/dynlib.h
+@@ -71,6 +71,11 @@ inline constexpr const char* kVulkanLoader = "libvulkan.1.dylib";
+ inline constexpr const char* kRenderDoc = "librenderdoc.dylib";
+ inline constexpr const char* kSpirvToolsSdkPath = "lib/libSPIRV-Tools-shared.dylib";
+
++#elif REX_PLATFORM_WEB
++
++// The browser has no native Vulkan loader, RenderDoc or Vulkan SDK path.
++// DynamicLibrary can still load WebAssembly side modules by explicit path.
++
+ #else
+ #error No library names provided for the target platform.
+ #endif
 diff --git a/include/rex/thread/fiber.h b/include/rex/thread/fiber.h
 index 352af67..bfc54bd 100644
 --- a/include/rex/thread/fiber.h
@@ -164,6 +180,20 @@ index 00f2382..90a1c7e 100644
  #else
    timespec tp;
    int error = clock_gettime(CLOCK_MONOTONIC_RAW, &tp);
+diff --git a/src/core/dynlib_posix.cpp b/src/core/dynlib_posix.cpp
+index fcfd6c9..ffdf651 100644
+--- a/src/core/dynlib_posix.cpp
++++ b/src/core/dynlib_posix.cpp
+@@ -1,7 +1,8 @@
+ #include <rex/platform.h>
+ #include <rex/platform/dynlib.h>
+
+-static_assert(REX_PLATFORM_LINUX || REX_PLATFORM_MAC, "This file is POSIX-only");
++static_assert(REX_PLATFORM_LINUX || REX_PLATFORM_MAC || REX_PLATFORM_WEB,
++              "This file requires the dlfcn API");
+
+ #include <dlfcn.h>
+
 diff --git a/src/core/fiber_web.cpp b/src/core/fiber_web.cpp
 new file mode 100644
 index 0000000..98f8ddf

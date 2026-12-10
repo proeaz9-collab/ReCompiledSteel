@@ -66,6 +66,7 @@ jobs:
           web/runtime/check-codegen.sh "$RUNNER_TEMP/rexglue" "$RUNNER_TEMP/guest-memory"
           web/runtime/check-platform.sh "$RUNNER_TEMP/rexglue" "$RUNNER_TEMP/guest-memory"
           web/runtime/check-threading.sh "$RUNNER_TEMP/rexglue" "$RUNNER_TEMP/guest-memory"
+          web/runtime/check-dynlib.sh "$RUNNER_TEMP/rexglue" "$RUNNER_TEMP/guest-memory"
       - name: Test guest memory and ReXGlue code generation in wasm64
         run: |
           source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
@@ -79,6 +80,7 @@ jobs:
           web/runtime/check-codegen.sh "$RUNNER_TEMP/rexglue" "$RUNNER_TEMP/guest-memory64"
           web/runtime/check-platform.sh "$RUNNER_TEMP/rexglue" "$RUNNER_TEMP/guest-memory64"
           web/runtime/check-threading.sh "$RUNNER_TEMP/rexglue" "$RUNNER_TEMP/guest-memory64"
+          web/runtime/check-dynlib.sh "$RUNNER_TEMP/rexglue" "$RUNNER_TEMP/guest-memory64"
       - uses: actions/upload-artifact@v4
         with:
           name: guest-memory64-smoke-test

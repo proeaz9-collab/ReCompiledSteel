@@ -117,6 +117,11 @@ the thread state condition variable. The browser backend rejects suspension
 of a different running worker until the guest exposes cooperative safe
 points. Actions also records a separate build attempt for the rest of the SDK.
 
+`runtime/check-dynlib.sh /path/to/rexglue-sdk` builds a small WebAssembly side
+module and calls an exported function through ReXGlue's `DynamicLibrary`.
+To use this loader, build the host with Emscripten's `MAIN_MODULE` setting and
+give `Load` the path of a WebAssembly side module in its filesystem.
+
 ## WebGPU presentation
 
 The browser build reuses the C++ Xenos texture decoder from the native
