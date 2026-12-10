@@ -338,6 +338,20 @@ index 0000000..3658832
 +}
 +
 +}  // namespace rex::platform
+diff --git a/src/core/socket_posix.cpp b/src/core/socket_posix.cpp
+index b4b885a..e5d9bd9 100644
+--- a/src/core/socket_posix.cpp
++++ b/src/core/socket_posix.cpp
+@@ -1,7 +1,8 @@
+ #include <rex/net/socket.h>
+ #include <rex/platform.h>
+
+-static_assert(REX_PLATFORM_LINUX || REX_PLATFORM_MAC, "This file is POSIX-only");
++static_assert(REX_PLATFORM_LINUX || REX_PLATFORM_MAC || REX_PLATFORM_WEB,
++              "This file requires POSIX socket descriptors");
+
+ #include <sys/ioctl.h>
+ #include <unistd.h>
 diff --git a/src/core/threading_posix.cpp b/src/core/threading_posix.cpp
 index 9ac8d15..a55f8a4 100644
 --- a/src/core/threading_posix.cpp

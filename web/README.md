@@ -104,8 +104,9 @@ dependencies, and adds a monotonic clock, compiler atomics and Asyncify
 fibers. Run
 `runtime/check-platform.sh /path/to/rexglue-sdk` after initializing its
 `thirdparty/fmt` submodule. The test runs the actual SDK clock and exercises
-shared atomic increments from two WebAssembly threads. It also suspends
-and resumes a fiber with its C++ call stack intact. Actions runs this test
+shared atomic increments from two WebAssembly threads. It suspends
+and resumes a fiber with its C++ call stack intact and checks read and
+close operations on a local socket descriptor. Actions runs this test
 for both 32-bit and 64-bit WebAssembly.
 
 `runtime/check-threading.sh /path/to/rexglue-sdk` uses the SDK's actual

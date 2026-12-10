@@ -4,7 +4,11 @@
 #include <cstdlib>
 #include <thread>
 
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+
 #include <rex/chrono/chrono.h>
+#include <rex/net/socket.h>
 #include <rex/thread/atomic.h>
 #include <rex/thread/fiber.h>
 
@@ -70,5 +74,13 @@ int main() {
     test.main->Destroy();
     assert(!Fiber::Current());
 
-    std::puts("ReXGlue WebAssembly clock, shared atomics and fibers passed");
+    const int socket = ::socket(AF_INET, SOCK_STREAM, 0);
+    assert(socket >= 0);
+    int pending = -1;
+    assert(rex::net::socket_ioctl(socket, FIONREAD, reinterpret_cast<uint8_t*>(&pending)) == 0);
+    assert(pending == 0);
+    assert(rex::net::socket_close(socket) == 0);
+    assert(rex::net::socket_close(socket) == -1);
+
+    std::puts("ReXGlue WebAssembly clock, shared atomics, fibers and socket descriptors passed");
 }
