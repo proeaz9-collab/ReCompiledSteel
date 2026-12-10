@@ -12,6 +12,16 @@ on:
       - 'tools/setup/**'
       - 'thirdparty/*.patch'
   workflow_dispatch:
+    inputs:
+      runner:
+        description: macOS runner image
+        type: choice
+        options:
+          - macos-26-intel
+          - macos-26
+          - macos-15-intel
+          - macos-15
+        default: macos-26-intel
 
 permissions:
   contents: read
@@ -22,7 +32,7 @@ concurrency:
 
 jobs:
   ipa:
-    runs-on: macos-15
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -71,11 +81,19 @@ jobs:
           xcrun --sdk iphoneos clang++ -target arm64-apple-ios17.0 \
             -isysroot "$(xcrun --sdk iphoneos --show-sdk-path)" -std=c++23 \
             -fobjc-arc -fsyntax-only -I. -I"$sdk/thirdparty/sdl3/include" ios/Launcher.mm
+          host_arch="$(uname -m)"
+          case "$host_arch" in
+            x86_64) host_platform=mac-amd64 ;;
+            arm64) host_platform=mac-arm64 ;;
+            *) echo "Unsupported macOS host architecture: $host_arch" >&2; exit 1 ;;
+          esac
           cmake -S "$sdk" -B "$RUNNER_TEMP/rexglue-host" -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="$host_arch" \
             -DREXGLUE_ENABLE_TRACY=OFF -DREXGLUE_BUILD_TESTS=OFF -DREXGLUE_ENABLE_FIDELITYFX=OFF
           cmake --build "$RUNNER_TEMP/rexglue-host" --target rexglue --parallel 3
-          test -x "$sdk/out/mac-arm64/rexglue"
+          host_rexglue="$sdk/out/$host_platform/rexglue"
+          test -x "$host_rexglue"
+          printf 'RS_HOST_REXGLUE=%s\n' "$host_rexglue" >> "$GITHUB_ENV"
           export CMAKE_BUILD_PARALLEL_LEVEL=3
           python3 tools/shaders/setup_xenosrecomp.py --compiler "$(xcrun --sdk macosx --find clang++)"
 
@@ -103,7 +121,7 @@ jobs:
             -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0 -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO \
             -DREXGLUE_ENABLE_TRACY=OFF -DREXGLUE_BUILD_TESTS=OFF -DREXGLUE_ENABLE_FIDELITYFX=OFF \
             -DREXGLUE_RECOMP_DEBUG_INFO=none -DREXSDK_DIR="$sdk" \
-            -DRS_HOST_REXGLUE="$sdk/out/mac-arm64/rexglue" -DRS_MOLTENVK_FRAMEWORK="$framework"
+            -DRS_HOST_REXGLUE="$RS_HOST_REXGLUE" -DRS_MOLTENVK_FRAMEWORK="$framework"
           cmake --build "$RUNNER_TEMP/realsteel-ios" --target realsteel --parallel 3
 
       - name: Package the app for sideloading
