@@ -177,6 +177,7 @@ jobs:
           EOF
           emcmake cmake -S "$RUNNER_TEMP/sdk-probe" -B "$RUNNER_TEMP/sdk-build" -G Ninja \
             -DCMAKE_BUILD_TYPE=Release -DREXGLUE_ENABLE_TRACY=OFF \
+              -DREXGLUE_USE_VULKAN=OFF \
             -DREXSDK_DIR="$RUNNER_TEMP/rexglue" -DEMSCRIPTEN_SYSTEM_PROCESSOR=wasm64 \
             -DREXGLUE_WEB_FFMPEG_ROOT="$RUNNER_TEMP/ffmpeg-wasm64" \
             -DCMAKE_C_FLAGS=-sMEMORY64=1 -DCMAKE_CXX_FLAGS=-sMEMORY64=1
@@ -191,9 +192,8 @@ jobs:
           name: browser-sdl-webgpu-smoke-test
           path: ${{ runner.temp }}/sdk-canvas
           if-no-files-found: error
-      - name: Attempt to build the SDK runtime in wasm64
+      - name: Build the SDK runtime as a wasm64 archive
         id: runtime
-        continue-on-error: true
         run: |
           set -o pipefail
           source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
