@@ -123,6 +123,14 @@ module and calls an exported function through ReXGlue's `DynamicLibrary`.
 To use this loader, build the host with Emscripten's `MAIN_MODULE` setting and
 give `Load` the path of a WebAssembly side module in its filesystem.
 
+### Audio dependencies
+
+`runtime/build-ffmpeg-wasm64.sh /path/to/rexglue-sdk /path/to/output` builds
+the pinned FFmpeg submodule with Emscripten and verifies that the resulting
+`wasm64` libraries contain the XMA decoder. Use Node.js 24 or newer for
+the check. Set `REXGLUE_WEB_FFMPEG_ROOT` to that output directory when
+configuring the WebAssembly SDK with CMake.
+
 ## WebGPU presentation
 
 The browser build reuses the C++ Xenos texture decoder from the native

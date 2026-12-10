@@ -8,7 +8,7 @@ output_dir="${2:-$script_dir/build}"
 work_dir="$(mktemp -d)"
 trap 'rm -rf -- "$work_dir"' EXIT
 
-git -C "$sdk_dir" archive "$sdk_rev" CMakeLists.txt include/rex src/core src/ui/CMakeLists.txt \
+git -C "$sdk_dir" archive "$sdk_rev" CMakeLists.txt include/rex src/core src/ui/CMakeLists.txt src/ui/renderdoc_api.cpp thirdparty/CMakeLists.txt \
     | tar -x -C "$work_dir"
 (
     cd "$work_dir"

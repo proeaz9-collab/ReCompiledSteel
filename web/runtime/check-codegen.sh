@@ -16,7 +16,7 @@ fi
 
 # Work on the pinned sources without modifying the caller's checkout.
 git -C "$sdk_dir" archive "$sdk_rev" CMakeLists.txt include/rex resources/templates src/codegen/builders \
-    src/core src/ui/CMakeLists.txt |
+    src/core src/ui/CMakeLists.txt src/ui/renderdoc_api.cpp thirdparty/CMakeLists.txt |
     tar -x -C "$work_dir"
 (
     cd "$work_dir"

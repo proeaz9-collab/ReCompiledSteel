@@ -107,6 +107,19 @@ index 352af67..bfc54bd 100644
  #elif REX_PLATFORM_LINUX || REX_PLATFORM_MAC
    ucontext_t context_{};
    std::vector<uint8_t> stack_;
+diff --git a/include/rex/ui/renderdoc_api.h b/include/rex/ui/renderdoc_api.h
+index 536f710..2d06103 100644
+--- a/include/rex/ui/renderdoc_api.h
++++ b/include/rex/ui/renderdoc_api.h
+@@ -14,7 +14,7 @@
+
+ #include <rex/platform/dynlib.h>
+
+-#if REX_PLATFORM_MAC
++#if REX_PLATFORM_MAC || REX_PLATFORM_WEB
+ struct RENDERDOC_API_1_0_0;
+ #else
+ #include <renderdoc_app.h>
 diff --git a/src/core/CMakeLists.txt b/src/core/CMakeLists.txt
 index 1ddafd0..d26972f 100644
 --- a/src/core/CMakeLists.txt
@@ -717,3 +730,40 @@ index 5bd3dc5..efdcd97 100644
      find_package(PkgConfig REQUIRED)
      pkg_check_modules(X11_XCB REQUIRED x11-xcb)
      # Required, not optional: vulkan/api.h pulls in <wayland-client.h> on every
+diff --git a/src/ui/renderdoc_api.cpp b/src/ui/renderdoc_api.cpp
+index e1a5287..6b03666 100644
+--- a/src/ui/renderdoc_api.cpp
++++ b/src/ui/renderdoc_api.cpp
+@@ -16,8 +16,8 @@ namespace rex {
+ namespace ui {
+
+ std::unique_ptr<RenderDocAPI> RenderDocAPI::CreateIfConnected() {
+-#if REX_PLATFORM_MAC
+-  // The vendored RenderDoc app API header doesn't expose a macOS path.
++#if REX_PLATFORM_MAC || REX_PLATFORM_WEB
++  // RenderDoc remains optional on macOS and the web.
+   // Keep RenderDoc optional and simply report "not connected" on this platform.
+   return nullptr;
+ #else
+diff --git a/thirdparty/CMakeLists.txt b/thirdparty/CMakeLists.txt
+index f527be5..1188d20 100644
+--- a/thirdparty/CMakeLists.txt
++++ b/thirdparty/CMakeLists.txt
+@@ -409,6 +409,17 @@ endif()
+ # Only builds libavutil and libavcodec needed for WMA Pro decoding
+ #=============================================================================
+
++if(EMSCRIPTEN AND REXGLUE_WEB_FFMPEG_ROOT)
++    foreach(codec_lib IN ITEMS libavutil libavcodec)
++        add_library(${codec_lib} STATIC IMPORTED GLOBAL)
++        set_target_properties(${codec_lib} PROPERTIES
++            IMPORTED_LOCATION "${REXGLUE_WEB_FFMPEG_ROOT}/lib/${codec_lib}.a"
++            INTERFACE_INCLUDE_DIRECTORIES "${REXGLUE_WEB_FFMPEG_ROOT}/include")
++    endforeach()
++    target_link_libraries(libavcodec INTERFACE libavutil)
++    return()
++endif()
++
+ set(FFMPEG_DIR "${CMAKE_CURRENT_SOURCE_DIR}/FFmpeg")
+
+ # Overlay generated FFmpeg list files

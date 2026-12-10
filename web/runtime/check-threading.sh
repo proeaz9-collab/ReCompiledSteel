@@ -17,7 +17,7 @@ for dependency in cli11 fmt spdlog tomlplusplus; do
     fi
 done
 
-git -C "$sdk_dir" archive "$sdk_rev" CMakeLists.txt include/rex src/core src/ui/CMakeLists.txt |
+git -C "$sdk_dir" archive "$sdk_rev" CMakeLists.txt include/rex src/core src/ui/CMakeLists.txt src/ui/renderdoc_api.cpp thirdparty/CMakeLists.txt |
     tar -x -C "$work_dir"
 (
     cd "$work_dir"
