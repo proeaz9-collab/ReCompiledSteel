@@ -162,11 +162,8 @@ jobs:
         run: |
           source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
           web/runtime/build-ffmpeg-wasm64.sh "$RUNNER_TEMP/rexglue" "$RUNNER_TEMP/ffmpeg-wasm64"
-      - name: Attempt to build the SDK runtime in wasm64
-        id: runtime
-        continue-on-error: true
+      - name: Build the SDK platform and audio components in wasm64
         run: |
-          set -o pipefail
           source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
           git -C "$RUNNER_TEMP/rexglue" apply "$GITHUB_WORKSPACE/web/runtime/rexglue-wasm-platform.patch"
           git -C "$RUNNER_TEMP/rexglue" apply "$GITHUB_WORKSPACE/web/runtime/rexglue-wasm-codegen.patch"
@@ -178,15 +175,30 @@ jobs:
           project(RexWasmProbe LANGUAGES C CXX)
           add_subdirectory("${REXSDK_DIR}" rexglue)
           EOF
-          {
-            emcmake cmake -S "$RUNNER_TEMP/sdk-probe" -B "$RUNNER_TEMP/sdk-build" -G Ninja \
-              -DCMAKE_BUILD_TYPE=Release -DREXGLUE_ENABLE_TRACY=OFF \
-              -DREXSDK_DIR="$RUNNER_TEMP/rexglue" -DEMSCRIPTEN_SYSTEM_PROCESSOR=wasm64 \
-              -DREXGLUE_WEB_FFMPEG_ROOT="$RUNNER_TEMP/ffmpeg-wasm64" \
-              -DCMAKE_C_FLAGS=-sMEMORY64=1 -DCMAKE_CXX_FLAGS=-sMEMORY64=1 &&
-            cmake --build "$RUNNER_TEMP/sdk-build" --target rexcore rexaudio --parallel 4 -- -k 0 &&
-            cmake --build "$RUNNER_TEMP/sdk-build" --target rexruntime --parallel 4
-          } 2>&1 | tee "$RUNNER_TEMP/rexglue-wasm64.log"
+          emcmake cmake -S "$RUNNER_TEMP/sdk-probe" -B "$RUNNER_TEMP/sdk-build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DREXGLUE_ENABLE_TRACY=OFF \
+            -DREXSDK_DIR="$RUNNER_TEMP/rexglue" -DEMSCRIPTEN_SYSTEM_PROCESSOR=wasm64 \
+            -DREXGLUE_WEB_FFMPEG_ROOT="$RUNNER_TEMP/ffmpeg-wasm64" \
+            -DCMAKE_C_FLAGS=-sMEMORY64=1 -DCMAKE_CXX_FLAGS=-sMEMORY64=1
+          cmake --build "$RUNNER_TEMP/sdk-build" --target rexcore rexaudio SDL3-static --parallel 4 -- -k 0
+      - name: Build the SDL canvas WebGPU diagnostic
+        run: |
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          web/graphics/surface/build-smoke-test.sh "$RUNNER_TEMP/rexglue" \
+            "$RUNNER_TEMP/rexglue/out/web-wasm64/libSDL3.a" "$RUNNER_TEMP/sdk-canvas"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: browser-sdl-webgpu-smoke-test
+          path: ${{ runner.temp }}/sdk-canvas
+          if-no-files-found: error
+      - name: Attempt to build the SDK runtime in wasm64
+        id: runtime
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          cmake --build "$RUNNER_TEMP/sdk-build" --target rexruntime --parallel 4 \
+            2>&1 | tee "$RUNNER_TEMP/rexglue-wasm64.log"
       - name: Report SDK probe outcome
         if: always() && steps.runtime.outcome != 'skipped'
         run: |

@@ -139,9 +139,23 @@ WebAssembly memory.
 ### SDL browser surface
 
 The WebAssembly SDL window exposes a `WebCanvasSurface` with its canvas
-selector and physical pixel dimensions. A browser graphics provider can
-use this surface to present frames. The SDK's native Vulkan provider
-still needs a WebGPU replacement for browser presentation.
+selector and physical pixel dimensions. The bridge in `graphics/surface`
+can upload an already-rendered RGBA8 frame from Wasm memory and present it
+on that canvas. The live SDK runtime still needs a browser graphics provider
+to render the game's frames.
+
+With Emscripten 4.0.10, the patched SDK and its wasm64 SDL3 archive, build
+the standalone diagnostic from the `web` directory:
+
+```sh
+graphics/surface/build-smoke-test.sh /path/to/rexglue-sdk /path/to/libSDL3.a
+python3 -m http.server --directory graphics/surface/build 8080
+```
+
+Open `http://localhost:8080/smoke.html` in a browser with WebGPU and
+wasm64 support. The diagnostic checks canvas pixels after sending test
+frames with padded rows and a change in resolution. GitHub Actions
+publishes the same build as `browser-sdl-webgpu-smoke-test`.
 
 ## WebGPU presentation
 
