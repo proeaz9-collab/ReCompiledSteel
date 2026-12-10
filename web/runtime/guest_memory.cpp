@@ -1,6 +1,8 @@
 #include "guest_memory.h"
 
 #include <algorithm>
+#include <mutex>
+#include <new>
 
 namespace realsteel::web {
 
@@ -17,22 +19,95 @@ uint32_t GuestMemory::Canonical(uint32_t address) {
     return address;
 }
 
-void GuestMemory::MapPage(uint32_t canonical) {
-    const uint32_t page_number = canonical >> kPageBits;
-    auto& table = tables_[page_number >> kTableBits];
-    if (!table) table = std::make_unique<PageTable>();
-    auto& page = (*table)[page_number & kTableMask];
-    if (!page) page = std::make_unique<Page>();
+bool GuestMemory::FitsView(uint32_t address, uint64_t size) {
+    constexpr std::array<uint64_t, 7> ends{
+        0x7F000000, 0x80000000, 0x90000000, 0xA0000000,
+        0xC0000000, 0xE0000000, uint64_t{1} << 32,
+    };
+    const uint64_t end = *std::ranges::upper_bound(ends, uint64_t{address});
+    return size <= end - address;
+}
+
+GuestMemory::Block* GuestMemory::FindBlock(uint32_t page_number) const {
+    const auto& table = tables_[page_number >> kTableBits];
+    return table ? (*table)[page_number & kTableMask] : nullptr;
+}
+
+bool GuestMemory::MapBlock(uint32_t first_page, uint32_t page_count) {
+    const uint32_t last_page = first_page + page_count - 1;
+    try {
+        for (uint32_t index = first_page >> kTableBits; index <= last_page >> kTableBits; ++index) {
+            if (!tables_[index]) tables_[index] = std::make_unique<PageTable>();
+        }
+        const std::size_t bytes = std::size_t(page_count) * kPageSize;
+        // The guest vector instructions require aligned raw host pointers,
+        // including in wasm64 where an ordinary byte allocation may be 8-aligned.
+        auto* aligned = static_cast<uint8_t*>(std::aligned_alloc(16, bytes));
+        if (!aligned) return false;
+        auto [entry, inserted] = blocks_.try_emplace(
+            first_page, Block{first_page, page_count, {aligned, &std::free}});
+        if (!inserted) return false;
+        std::memset(aligned, 0, bytes);
+        for (uint32_t page = first_page; page <= last_page; ++page) {
+            (*tables_[page >> kTableBits])[page & kTableMask] = &entry->second;
+        }
+        return true;
+    } catch (const std::bad_alloc&) {
+        return false;
+    }
 }
 
 bool GuestMemory::Map(uint32_t address, uint64_t size) {
     if (!Fits(address, size)) return false;
     if (size == 0) return true;
+    std::unique_lock lock(mutex_);
     const uint64_t end = uint64_t{address} + size;
     for (uint64_t page = address & ~kPageMask; page < end; page += kPageSize) {
-        MapPage(Canonical(static_cast<uint32_t>(page)));
+        const uint32_t number = Canonical(static_cast<uint32_t>(page)) >> kPageBits;
+        if (!FindBlock(number) && !MapBlock(number, 1)) return false;
     }
     return true;
+}
+
+bool GuestMemory::MapContiguous(uint32_t address, uint64_t size) {
+    if (!FitsView(address, size) || size == 0 || size > SIZE_MAX || (address & kPageMask) ||
+        (size & kPageMask)) {
+        return false;
+    }
+    std::unique_lock lock(mutex_);
+    const uint32_t first_page = Canonical(address) >> kPageBits;
+    const uint32_t page_count = static_cast<uint32_t>(size >> kPageBits);
+    const auto* block = FindBlock(first_page);
+    for (uint32_t index = 0; index < page_count; ++index) {
+        if (FindBlock(first_page + index) != block) return false;
+    }
+    return block || MapBlock(first_page, page_count);
+}
+
+bool GuestMemory::UnmapContiguous(uint32_t address, uint64_t size) {
+    if (!FitsView(address, size) || size == 0 || (address & kPageMask) || (size & kPageMask)) return false;
+    std::unique_lock lock(mutex_);
+    const uint32_t first_page = Canonical(address) >> kPageBits;
+    const uint32_t page_count = static_cast<uint32_t>(size >> kPageBits);
+    const auto* block = FindBlock(first_page);
+    if (!block || block->first_page != first_page || block->page_count != page_count) return false;
+    for (uint32_t page = first_page; page < first_page + page_count; ++page) {
+        (*tables_[page >> kTableBits])[page & kTableMask] = nullptr;
+    }
+    blocks_.erase(first_page);
+    return true;
+}
+
+std::optional<uint32_t> GuestMemory::GuestAddress(const void* pointer) const {
+    const auto address = reinterpret_cast<std::uintptr_t>(pointer);
+    std::shared_lock lock(mutex_);
+    for (const auto& [first_page, block] : blocks_) {
+        const auto start = reinterpret_cast<std::uintptr_t>(block.bytes.get());
+        if (address >= start && address - start < uint64_t{block.page_count} * kPageSize) {
+            return (first_page << kPageBits) + static_cast<uint32_t>(address - start);
+        }
+    }
+    return std::nullopt;
 }
 
 bool GuestMemory::IsMapped(uint32_t address, std::size_t size) const {
@@ -47,6 +122,7 @@ bool GuestMemory::IsMapped(uint32_t address, std::size_t size) const {
 }
 
 bool GuestMemory::ReadBytes(uint32_t address, std::span<uint8_t> output) const {
+    std::shared_lock lock(mutex_);
     if (!IsMapped(address, output.size())) return false;
     while (!output.empty()) {
         const auto count = static_cast<unsigned>(std::min<std::size_t>(output.size(), PageRemaining(address)));
@@ -58,6 +134,7 @@ bool GuestMemory::ReadBytes(uint32_t address, std::span<uint8_t> output) const {
 }
 
 bool GuestMemory::WriteBytes(uint32_t address, std::span<const uint8_t> input) {
+    std::shared_lock lock(mutex_);
     if (!IsMapped(address, input.size())) return false;
     while (!input.empty()) {
         const auto count = static_cast<unsigned>(std::min<std::size_t>(input.size(), PageRemaining(address)));
@@ -69,14 +146,14 @@ bool GuestMemory::WriteBytes(uint32_t address, std::span<const uint8_t> input) {
 }
 
 const uint8_t* GuestMemory::Contiguous(uint32_t address, unsigned size) const {
+    if (size > PageRemaining(address) && !FitsView(address, size)) return nullptr;
     const uint32_t canonical = Canonical(address);
-    const uint32_t offset = canonical & kPageMask;
-    if (size > kPageSize - offset) return nullptr;
-    const uint32_t page_number = canonical >> kPageBits;
-    const auto& table = tables_[page_number >> kTableBits];
-    if (!table) return nullptr;
-    const auto& page = (*table)[page_number & kTableMask];
-    return page ? page->data() + offset : nullptr;
+    const auto* block = FindBlock(canonical >> kPageBits);
+    if (!block) return nullptr;
+    const uint32_t offset = canonical - (block->first_page << kPageBits);
+    const uint64_t block_size = uint64_t{block->page_count} * kPageSize;
+    if (size > block_size - offset) return nullptr;
+    return block->bytes.get() + offset;
 }
 
 }  // namespace realsteel::web

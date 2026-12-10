@@ -198,8 +198,33 @@ jobs:
         run: |
           set -o pipefail
           source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
-          cmake --build "$RUNNER_TEMP/sdk-build" --target rexruntime --parallel 4 \
+          git -C "$RUNNER_TEMP/rexglue" apply "$GITHUB_WORKSPACE/web/runtime/rexglue-wasm-paged.patch"
+          cmake -S "$RUNNER_TEMP/sdk-probe" -B "$RUNNER_TEMP/sdk-build" \
+            -DREXGLUE_WEB_MEMORY_ROOT="$GITHUB_WORKSPACE/web/runtime" \
+            -DCMAKE_C_FLAGS="-sMEMORY64=1 -pthread" \
+            -DCMAKE_CXX_FLAGS="-sMEMORY64=1 -pthread -fexceptions"
+          cmake --build "$RUNNER_TEMP/sdk-build" --target rexruntime SDL3-static --parallel 4 \
             2>&1 | tee "$RUNNER_TEMP/rexglue-wasm64.log"
+      - name: Boot ReXGlue and execute a guest function
+        run: |
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          web/runtime/check-rexglue-boot.sh "$RUNNER_TEMP/rexglue" \
+            "$RUNNER_TEMP/ffmpeg-wasm64" "$RUNNER_TEMP/rexglue-boot"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rexglue-wasm64-boot-test
+          path: ${{ runner.temp }}/rexglue-boot
+          if-no-files-found: error
+      - name: Build local package import with the ReXGlue loader
+        run: |
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          npm --prefix web ci
+          web/setup/build.sh "$RUNNER_TEMP/browser-setup-runtime" "$RUNNER_TEMP/rexglue-boot"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: browser-setup-runtime
+          path: ${{ runner.temp }}/browser-setup-runtime
+          if-no-files-found: error
       - name: Report SDK probe outcome
         if: always() && steps.runtime.outcome != 'skipped'
         run: |

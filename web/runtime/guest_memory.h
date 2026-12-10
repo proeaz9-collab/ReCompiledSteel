@@ -4,18 +4,30 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <optional>
+#include <shared_mutex>
 #include <span>
 #include <type_traits>
+#include <unordered_map>
 
 namespace realsteel::web {
 
 // ReXGlue's guest views mapped onto 4 KiB pages allocated in WASM linear memory.
-// This class does not support concurrent access or memory-mapped I/O.
+// The mapping table is synchronized. Callers must synchronize conflicting
+// accesses to guest bytes and keep mapped pointers alive during use.
 class alignas(32) GuestMemory {
 public:
     bool Map(uint32_t guest_address, uint64_t size);
+
+    // Give a page-aligned SDK allocation one stable backing, including across
+    // page boundaries and through any aliases. Existing backing can be reused
+    // when it covers the entire range. Separate blocks cannot be combined.
+    bool MapContiguous(uint32_t address, uint64_t size);
+    bool UnmapContiguous(uint32_t address, uint64_t size);
+    std::optional<uint32_t> GuestAddress(const void* pointer) const;
 
     // Copy raw bytes across guest pages without changing byte order.
     // Host buffers must not overlap guest memory. An invalid guest range
@@ -24,12 +36,14 @@ public:
     bool WriteBytes(uint32_t address, std::span<const uint8_t> input);
 
     uint8_t* MappedPointer(uint32_t address, unsigned size) {
+        std::shared_lock lock(mutex_);
         return Contiguous(address, size);
     }
 
     template <typename T>
     bool Load(uint32_t address, T& value) const {
         static_assert(Supported<T>());
+        std::shared_lock lock(mutex_);
         if (const auto* data = Contiguous(address, sizeof(T))) {
             T raw;
             std::memcpy(&raw, data, sizeof(T));
@@ -50,6 +64,7 @@ public:
     template <typename T>
     bool Store(uint32_t address, T value) {
         static_assert(Supported<T>());
+        std::shared_lock lock(mutex_);
         if (auto* data = Contiguous(address, sizeof(T))) {
             const T raw = BigEndian(value);
             std::memcpy(data, &raw, sizeof(T));
@@ -75,9 +90,15 @@ private:
     static constexpr unsigned kTableSize = 1u << kTableBits;
     static constexpr unsigned kTableMask = kTableSize - 1;
 
-    struct alignas(16) Page : std::array<uint8_t, kPageSize> {};
-    using PageTable = std::array<std::unique_ptr<Page>, kTableSize>;
+    struct Block {
+        uint32_t first_page;
+        uint32_t page_count;
+        std::unique_ptr<uint8_t, decltype(&std::free)> bytes;
+    };
+    using PageTable = std::array<Block*, kTableSize>;
+    mutable std::shared_mutex mutex_;
     std::array<std::unique_ptr<PageTable>, kTableSize> tables_{};
+    std::unordered_map<uint32_t, Block> blocks_;
 
     static constexpr bool Fits(uint32_t address, uint64_t size) {
         return size <= (uint64_t{1} << 32) - address;
@@ -95,11 +116,13 @@ private:
     }
 
     static uint32_t Canonical(uint32_t guest_address);
+    static bool FitsView(uint32_t address, uint64_t size);
     static unsigned PageRemaining(uint32_t address) {
         return kPageSize - (address & kPageMask);
     }
     bool IsMapped(uint32_t address, std::size_t size) const;
-    void MapPage(uint32_t canonical);
+    Block* FindBlock(uint32_t page_number) const;
+    bool MapBlock(uint32_t first_page, uint32_t page_count);
     const uint8_t* Contiguous(uint32_t address, unsigned size) const;
     uint8_t* Contiguous(uint32_t address, unsigned size) {
         return const_cast<uint8_t*>(static_cast<const GuestMemory&>(*this).Contiguous(address, size));

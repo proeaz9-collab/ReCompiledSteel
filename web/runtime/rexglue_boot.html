@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="uk">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Перевірка запуску ReXGlue у WebAssembly</title>
+<h1>Перевірка запуску ReXGlue</h1>
+<output aria-live="polite">Запуск…</output>
+<script type="module">
+import boot from './rexglue-boot.mjs'
+
+const output = document.querySelector('output')
+const fail = message => { output.textContent = message }
+if (!crossOriginIsolated) {
+  fail('Для потоків WebAssembly потрібні заголовки COOP і COEP.')
+} else {
+  await boot({
+    onAbort: reason => fail(String(reason)),
+    onExit(status) {
+      if (status === 0) {
+        output.textContent = 'ReXGlue запустився, під’єднав тестові каталоги й виконав гостьову функцію.'
+      } else {
+        fail(`Помилка запуску ReXGlue (код ${status}).`)
+      }
+    },
+  }).catch(error => fail(error.message))
+}
+</script>
+</html>

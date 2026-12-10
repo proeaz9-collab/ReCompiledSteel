@@ -55,5 +55,23 @@ int main() {
 
     assert(memory.Map(0xFFFFFFFFu, 0));
     assert(!memory.Map(0xFFFFFFFFu, UINT64_MAX));
+
+    assert(memory.MapContiguous(0xA0010000u, 0x3000));
+    auto* span = memory.MappedPointer(0xA0010FFFu, 0x1002);
+    assert(span && memory.MappedPointer(0xC0010FFFu, 0x1002) == span);
+    assert(memory.MappedPointer(0xE000FFFFu, 0x1002) == span);
+    assert(memory.GuestAddress(span) == 0xA0010FFFu);
+    assert(!memory.GuestAddress(&half));
+    assert(memory.MapContiguous(0xC0011000u, 0x1000));
+    assert(memory.Store<uint16_t>(0xA0010FFFu, 0xBCDEu));
+    assert(span[0] == 0xBC && span[1] == 0xDE);
+    assert(!memory.MapContiguous(0xA000F000u, 0x4000));
+    assert(!memory.MappedPointer(0xA000F000u, 1));
+    assert(!memory.UnmapContiguous(0xA0010000u, 0x2000));
+    assert(memory.UnmapContiguous(0xC0010000u, 0x3000));
+    assert(!memory.Load(0xE000FFFFu, half));
+    assert(memory.MapContiguous(0xA0010000u, 0x3000));
+    assert(memory.Load(0xA0010FFFu, half) && half == 0);
+    assert(!memory.MapContiguous(0x7FFFF000u, 0x2000));
     std::puts("WASM guest memory smoke test passed");
 }

@@ -47,7 +47,11 @@ Each file can be a raw STFS package or a ZIP archive containing a single
 package. A Web Worker reads the ZIP locally, mounts the STFS packages
 read-only and extracts them to a temporary WebAssembly filesystem. The page
 reports the sizes of `default.xex` and `default.xexp` and releases the worker.
-This diagnostic verifies package preparation ahead of runtime integration.
+This diagnostic verifies package preparation. The separate
+`browser-setup-runtime` Actions artifact also passes both executable files to
+the WebAssembly ReXGlue loader and applies the title update locally. Extract
+that artifact and run `python3 serve.py` from it. Open
+http://127.0.0.1:8080 in a browser with Wasm64 and thread support.
 
 ## WebAssembly runtime work
 
@@ -92,9 +96,16 @@ still terminate execution.
 The Wasm FPSCR implementation preserves guest control bits. WebAssembly
 arithmetic continues to use its fixed rounding and denormal behavior.
 
-Booting the complete game still requires a browser mode in the SDK itself.
-The guest allocator, platform services, function registration and host
-kernel accesses still assume the native memory model.
+The opt-in `runtime/rexglue-wasm-paged.patch` connects the SDK guest allocator
+and function dispatcher to this paged memory. Apply it after the platform,
+code generation and runtime patches, then set `REXGLUE_WEB_MEMORY_ROOT` to
+`web/runtime` when configuring for Emscripten. Compile the SDK with
+`-sMEMORY64=1 -pthread` and C++ exceptions. With the resulting runtime, run
+`runtime/check-rexglue-boot.sh /path/to/sdk /path/to/wasm64-ffmpeg /path/to/output`.
+The check starts the runtime, mounts game and update paths, and executes a
+test guest function. The package loader additionally verifies XEX loading
+and title update application. Launching the game needs a compiled guest
+function table and a browser graphics provider.
 
 ### Browser platform primitives
 
@@ -118,8 +129,7 @@ the thread state condition variable. The browser backend rejects suspension
 of a different running worker until the guest exposes cooperative safe
 points. Actions builds the SDK runtime as a wasm64 static archive with Vulkan
 disabled, using `runtime/rexglue-wasm-runtime.patch` after the platform and
-codegen patches. Running game code still requires a host with a
-browser-compatible guest allocator and graphics backend.
+codegen patches, then runs the boot check with the paged allocator.
 
 `runtime/check-dynlib.sh /path/to/rexglue-sdk` builds a small WebAssembly side
 module and calls an exported function through ReXGlue's `DynamicLibrary`.

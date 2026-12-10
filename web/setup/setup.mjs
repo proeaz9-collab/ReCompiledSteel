@@ -1,8 +1,38 @@
+import { includesRuntime } from './runtime-config.mjs'
+
 const form = document.querySelector('form')
 const button = form.querySelector('button')
 const output = document.querySelector('output')
 const progress = document.querySelector('progress')
 let worker
+const loadExecutable = includesRuntime && crossOriginIsolated
+
+async function checkExecutable(executable, patch) {
+  const { default: boot } = await import('./rexglue-boot.mjs')
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => fail('Час очікування минув.'), 30_000)
+    function fail(reason) {
+      clearTimeout(timer)
+      reject(new Error(String(reason)))
+    }
+    boot({
+      arguments: ['--load-xex'],
+      preRun: [({ FS }) => {
+        FS.mkdir('/game')
+        FS.mkdir('/update')
+        FS.writeFile('/game/default.xex', executable)
+        FS.writeFile('/game/default.xexp', patch)
+        FS.writeFile('/update/default.xexp', patch)
+      }],
+      onAbort: fail,
+      onExit(status) {
+        clearTimeout(timer)
+        if (status === 0) resolve()
+        else fail(`Код помилки ${status}.`)
+      },
+    }).catch(fail)
+  })
+}
 
 form.addEventListener('submit', event => {
   event.preventDefault()
@@ -18,21 +48,34 @@ form.addEventListener('submit', event => {
     output.textContent = message
     progress.hidden = true
     button.disabled = false
-    worker.terminate()
+    worker?.terminate()
     worker = undefined
   }
 
-  worker.onmessage = ({ data }) => {
+  worker.onmessage = async ({ data }) => {
     if (data.type === 'progress') {
       progress.value = data.fraction
       return
     }
     if (data.type === 'ready') {
-      finish(`Пакети перевірено. default.xex (${data.executableBytes} байтів), default.xexp (${data.patchBytes} байтів).`)
+      if (loadExecutable) {
+        worker.terminate()
+        worker = undefined
+        output.textContent = 'Завантаження виконуваного файлу в ReXGlue…'
+        try {
+          await checkExecutable(data.executable, data.patch)
+          finish('ReXGlue завантажив default.xex і застосував Title Update.')
+        } catch (error) {
+          finish(`Не вдалося завантажити виконуваний файл. ${error.message}`)
+        }
+      } else {
+        const isolationHint = includesRuntime ? ' Для перевірки запуску потрібні заголовки COOP і COEP.' : ''
+        finish(`Пакети перевірено. default.xex (${data.executableBytes} байтів), default.xexp (${data.patchBytes} байтів).${isolationHint}`)
+      }
     } else {
       finish(`Не вдалося підготувати файли. ${data.message}`)
     }
   }
   worker.onerror = () => finish('Не вдалося запустити розпаковувач WebAssembly.')
-  worker.postMessage({ game: files.get('game'), update: files.get('update') })
+  worker.postMessage({ game: files.get('game'), update: files.get('update'), loadExecutable })
 })
