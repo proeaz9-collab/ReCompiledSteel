@@ -8,6 +8,7 @@ on:
       - 'CMakeLists.txt'
       - 'ios/**'
       - 'src/**'
+      - 'tools/replayer/**'
       - 'thirdparty/*.patch'
   workflow_dispatch:
 

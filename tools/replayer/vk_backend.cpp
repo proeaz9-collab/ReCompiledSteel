@@ -1180,11 +1180,9 @@ bool Backend::CreateArena(FrameSlot& slot) {
 }
 
 void Backend::DestroyArena(FrameSlot& slot) {
-  if (slot.arena_mem != VK_NULL_HANDLE) {
-    vkUnmapMemory(device_, slot.arena_mem);
-    vkFreeMemory(device_, slot.arena_mem, nullptr);
-  }
+  if (slot.arena_ptr) vkUnmapMemory(device_, slot.arena_mem);
   if (slot.arena != VK_NULL_HANDLE) vkDestroyBuffer(device_, slot.arena, nullptr);
+  if (slot.arena_mem != VK_NULL_HANDLE) vkFreeMemory(device_, slot.arena_mem, nullptr);
   slot.arena = VK_NULL_HANDLE;
   slot.arena_mem = VK_NULL_HANDLE;
   slot.arena_ptr = nullptr;
@@ -1211,7 +1209,8 @@ VkDeviceSize Backend::Alloc(VkDeviceSize bytes, VkDeviceSize align) {
 PFN_vkGetInstanceProcAddr g_custom_loader = nullptr;
 std::string g_driver_text;
 std::string g_init_error;  // why the device could not be set up, for the player
-std::atomic<VkPhysicalDevice> g_budget_phys{VK_NULL_HANDLE};  // VK_EXT_memory_budget enabled
+std::mutex g_budget_mutex;
+VkPhysicalDevice g_budget_phys = VK_NULL_HANDLE;  // VK_EXT_memory_budget enabled
 
 // The renderer's own GPU memory, for the memory display where the driver
 // has no budget extension (the Retroid Pocket Nova's): every allocation
@@ -1645,9 +1644,9 @@ bool Backend::InitVulkan(bool validation) {
   dci.pQueueCreateInfos = &qci;
   // Memory use display (Settings > Display > Show memory use): the driver's
   // own figures where it offers them.
-  if (has_ext(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME)) {
+  const bool has_memory_budget = has_ext(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+  if (has_memory_budget) {
     dev_exts.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
-    g_budget_phys = phys_;
   }
   if (options_.window && has_ext(VK_EXT_HDR_METADATA_EXTENSION_NAME)) {
     dev_exts.push_back(VK_EXT_HDR_METADATA_EXTENSION_NAME);
@@ -1657,6 +1656,10 @@ bool Backend::InitVulkan(bool validation) {
   dci.ppEnabledExtensionNames = dev_exts.empty() ? nullptr : dev_exts.data();
   VK_CHECK(vkCreateDevice(phys_, &dci, nullptr, &device_));
   volkLoadDevice(device_);
+  if (has_memory_budget) {
+    std::lock_guard lock(g_budget_mutex);
+    g_budget_phys = phys_;
+  }
   if (vkAllocateMemory != TrackedAllocateMemory) {
     g_real_allocate = vkAllocateMemory;
     g_real_free = vkFreeMemory;
@@ -5209,6 +5212,10 @@ void Backend::SavePipelineCache() {
 }
 
 Backend::~Backend() {
+  {
+    std::lock_guard lock(g_budget_mutex);
+    if (g_budget_phys == phys_) g_budget_phys = VK_NULL_HANDLE;
+  }
   if (device_ != VK_NULL_HANDLE) {
     vkDeviceWaitIdle(device_);
     if (!gpu_failed_ && pipelines_unsaved_ > 0) SavePipelineCache();
@@ -5227,6 +5234,14 @@ Backend::~Backend() {
     DestroyRetired();
     for (auto& [id, t] : overlay_textures_) DestroyOverlayTexture(t);
     DestroyDepthStage();
+    if (ao_pipeline_) vkDestroyPipeline(device_, ao_pipeline_, nullptr);
+    if (ao_blur_pipeline_) vkDestroyPipeline(device_, ao_blur_pipeline_, nullptr);
+    if (ao_layout_) vkDestroyPipelineLayout(device_, ao_layout_, nullptr);
+    if (ao_pool_) vkDestroyDescriptorPool(device_, ao_pool_, nullptr);
+    if (ao_dsl_) vkDestroyDescriptorSetLayout(device_, ao_dsl_, nullptr);
+    if (ao_image_view_) vkDestroyImageView(device_, ao_image_view_, nullptr);
+    if (ao_image_) vkDestroyImage(device_, ao_image_, nullptr);
+    if (ao_image_mem_) vkFreeMemory(device_, ao_image_mem_, nullptr);
     if (overlay_pipeline_) vkDestroyPipeline(device_, overlay_pipeline_, nullptr);
     if (overlay_layout_) vkDestroyPipelineLayout(device_, overlay_layout_, nullptr);
     if (overlay_pool_) vkDestroyDescriptorPool(device_, overlay_pool_, nullptr);
@@ -5240,10 +5255,7 @@ Backend::~Backend() {
     if (present_src_mem_) vkFreeMemory(device_, present_src_mem_, nullptr);
     if (readback_img_) vkDestroyImage(device_, readback_img_, nullptr);
     if (readback_img_mem_) vkFreeMemory(device_, readback_img_mem_, nullptr);
-    for (VkImageView v : sc_views_) {
-      if (v) vkDestroyImageView(device_, v, nullptr);
-    }
-    sc_views_.clear();
+    DestroySwapchain();
     for (auto& [phys, dst] : resolve_dsts_) {
       if (dst.view) vkDestroyImageView(device_, dst.view, nullptr);
       if (dst.image) vkDestroyImage(device_, dst.image, nullptr);
@@ -5259,6 +5271,7 @@ Backend::~Backend() {
     for (VkDescriptorSetLayout l : set_layouts_) {
       if (l) vkDestroyDescriptorSetLayout(device_, l, nullptr);
     }
+    if (const_layout_) vkDestroyDescriptorSetLayout(device_, const_layout_, nullptr);
     if (readback_) vkDestroyBuffer(device_, readback_, nullptr);
     if (readback_mem_) vkFreeMemory(device_, readback_mem_, nullptr);
     if (capture_buf_) vkDestroyBuffer(device_, capture_buf_, nullptr);
@@ -5270,16 +5283,24 @@ Backend::~Backend() {
     if (color_mem_) vkFreeMemory(device_, color_mem_, nullptr);
     if (depth_mem_) vkFreeMemory(device_, depth_mem_, nullptr);
     for (FrameSlot& slot : slots_) {
-      if (slot.arena) vkDestroyBuffer(device_, slot.arena, nullptr);
-      if (slot.arena_mem) vkFreeMemory(device_, slot.arena_mem, nullptr);
+      DestroyArena(slot);
+      if (slot.cbuf_ptr) vkUnmapMemory(device_, slot.cbuf_mem);
+      if (slot.cbuf) vkDestroyBuffer(device_, slot.cbuf, nullptr);
+      if (slot.cbuf_mem) vkFreeMemory(device_, slot.cbuf_mem, nullptr);
       if (slot.fence) vkDestroyFence(device_, slot.fence, nullptr);
       if (slot.acquire_sem) vkDestroySemaphore(device_, slot.acquire_sem, nullptr);
       if (slot.render_sem) vkDestroySemaphore(device_, slot.render_sem, nullptr);
     }
+    for (VkQueryPool queries : gpu_pool_) {
+      if (queries) vkDestroyQueryPool(device_, queries, nullptr);
+    }
     if (pool_) vkDestroyCommandPool(device_, pool_, nullptr);
     vkDestroyDevice(device_, nullptr);
   }
-  if (instance_ != VK_NULL_HANDLE) vkDestroyInstance(instance_, nullptr);
+  if (instance_ != VK_NULL_HANDLE) {
+    if (surface_ != VK_NULL_HANDLE) vkDestroySurfaceKHR(instance_, surface_, nullptr);
+    vkDestroyInstance(instance_, nullptr);
+  }
 }
 
 }  // namespace
@@ -6505,7 +6526,8 @@ const std::string& DriverDescription() { return g_driver_text; }
 const std::string& InitError() { return g_init_error; }
 
 bool GpuMemoryUse(uint64_t* used, uint64_t* budget) {
-  const VkPhysicalDevice phys = g_budget_phys.load();
+  std::lock_guard lock(g_budget_mutex);
+  const VkPhysicalDevice phys = g_budget_phys;
   if (phys == VK_NULL_HANDLE || vkGetPhysicalDeviceMemoryProperties2 == nullptr) {
     *used = g_memory_total.load();  // the renderer's own allocations
     *budget = 0;
