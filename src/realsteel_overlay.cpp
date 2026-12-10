@@ -264,6 +264,11 @@ const std::vector<Setting>& Settings() {
        "For devices that cannot draw 60 frames a second: the game keeps its "
        "normal speed and shows fewer frames, instead of running in slow motion. "
        "Some screens may flicker or miss an image."},
+#if defined(__APPLE__) && TARGET_OS_IOS
+      {"Graphics", "Texture diagnostics", "", Kind::kAction, "Log next frame",
+       "Write texture bindings and render passes for the next frame to rs_native_print.log.",
+       {}, 0, 1, &realsteel::native_present::RequestTextureTrace},
+#endif
       // -------------------------------------------------------------- Audio
       {"Audio", "Mute in background", "realsteel_mute_background", Kind::kToggle, "true",
        "Silence the game while another window has the focus."},
@@ -1826,12 +1831,14 @@ void Init(rex::ui::Window* window, rex::ui::WindowedAppContext* app_context,
   window->SetTitle("ReCompiled Steel");
   window->SetIcon(kRealSteelIcon, kRealSteelIconSize);
   (void)runtime;
+  realsteel::touch::Start();
   g_ready.store(true);
   REXLOG_INFO("[settings] overlay ready (F1 or L3+R3 opens the settings page)");
 }
 
 void Shutdown() {
   if (!g_ready.exchange(false)) return;
+  realsteel::touch::Stop();
   g_page_open.store(false);
   g_page.reset();
   g_online_panel.reset();

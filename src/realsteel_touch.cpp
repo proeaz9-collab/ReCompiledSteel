@@ -7,7 +7,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 #include <map>
+#include <mutex>
 #include <string>
 
 #include <SDL3/SDL.h>
@@ -169,6 +171,11 @@ std::map<SDL_FingerID, int> g_roles;        // finger -> what it pressed down on
 float g_stick_x = 0.0f, g_stick_y = 0.0f;   // knob offset, -1..1
 bool g_pressed[kRoleCount] = {};
 bool g_logged_visible = false;
+struct TouchDown { SDL_FingerID id; float x, y; };
+std::mutex g_touch_down_mutex;
+TouchDown g_touch_down[32];
+size_t g_touch_down_count = 0;
+uint64_t g_tap_until[kRoleCount] = {};
 
 // Each group's layout (realsteel_touch_layout): offset as fractions of the
 // screen, size relative to the original, shape; and arrange mode's working
@@ -423,12 +430,54 @@ void Clear() {
   g_ly.store(0);
   g_lt.store(0);
   g_rt.store(0);
+  g_settings_tap.store(false);
   g_roles.clear();
   g_stick_x = g_stick_y = 0.0f;
   std::memset(g_pressed, 0, sizeof(g_pressed));
+  std::fill_n(g_tap_until, kRoleCount, 0);
+  std::lock_guard lock(g_touch_down_mutex);
+  g_touch_down_count = 0;
+}
+
+bool SDLCALL RecordTouchDown(void*, SDL_Event* event) {
+  if (event->type == SDL_EVENT_FINGER_DOWN && g_visible.load() && !g_arranging.load()) {
+    std::lock_guard lock(g_touch_down_mutex);
+    if (g_touch_down_count < std::size(g_touch_down)) {
+      const auto& finger = event->tfinger;
+      g_touch_down[g_touch_down_count++] = {finger.fingerID, finger.x, finger.y};
+    }
+  }
+  return true;
+}
+
+int HitRole(float x, float y) {
+  int role = kNone;
+  float best = 1e30f;
+  for (int c = 0; c < kRoleCount; ++c) {
+    const Control& k = g_controls[c];
+    const float reach = c == kStick ? k.r * 1.6f : k.r * 1.3f;
+    const float d = Reach(k, x, y);
+    if (d <= reach && d < best) {
+      best = d;
+      role = c;
+    }
+  }
+  return role;
 }
 
 }  // namespace
+
+void Start() {
+  if (!SDL_AddEventWatch(RecordTouchDown, nullptr)) {
+    REXLOG_WARN("[touch] could not subscribe to touch events: {}", SDL_GetError());
+  }
+}
+
+void Stop() {
+  SDL_RemoveEventWatch(RecordTouchDown, nullptr);
+  g_visible.store(false);
+  Clear();
+}
 
 void Tick(float width, float height, bool page_open) {
   ParseLayout();
@@ -478,6 +527,21 @@ void Tick(float width, float height, bool page_open) {
   }
   if (devices != nullptr) SDL_free(devices);
 
+  const uint64_t now = SDL_GetTicks();
+  {
+    std::lock_guard lock(g_touch_down_mutex);
+    for (size_t i = 0; i < g_touch_down_count; ++i) {
+      const auto& down = g_touch_down[i];
+      const bool held = std::any_of(touches, touches + touch_count,
+                                   [&](const Touch& touch) { return touch.id == down.id; });
+      if (held) continue;
+      const int role = HitRole(down.x * width, down.y * height);
+      if (role == kBtnSettings) g_settings_tap.store(true);
+      else if (role != kNone && role != kStick) g_tap_until[role] = now + 85;
+    }
+    g_touch_down_count = 0;
+  }
+
   // Fingers that lifted give up their control.
   for (auto it = g_roles.begin(); it != g_roles.end();) {
     bool alive = false;
@@ -492,17 +556,7 @@ void Tick(float width, float height, bool page_open) {
     auto found = g_roles.find(t.id);
     if (found == g_roles.end()) {
       // A new finger takes whatever it landed on (the stick has a wide grab).
-      int role = kNone;
-      float best = 1e30f;
-      for (int c = 0; c < kRoleCount; ++c) {
-        const Control& k = g_controls[c];
-        const float reach = c == kStick ? k.r * 1.6f : k.r * 1.3f;
-        const float d = Reach(k, t.x, t.y);
-        if (d <= reach && d < best) {
-          best = d;
-          role = c;
-        }
-      }
+      const int role = HitRole(t.x, t.y);
       found = g_roles.emplace(t.id, role).first;
       if (role == kBtnSettings) g_settings_tap.store(true);
     }
@@ -526,9 +580,15 @@ void Tick(float width, float height, bool page_open) {
   // follow the stick.
   uint16_t buttons = 0;
   for (int c = kBtnA; c < kRoleCount; ++c) {
+    g_pressed[c] = g_pressed[c] || now < g_tap_until[c];
     if (g_pressed[c]) buttons |= g_controls[c].bit;
   }
-  g_buttons.store(buttons);
+  const uint16_t previous_buttons = g_buttons.exchange(buttons);
+  static unsigned logged_transitions = 0;
+  if (buttons != previous_buttons && logged_transitions < 64) {
+    ++logged_transitions;
+    REXLOG_INFO("[touch] buttons {:#06x} -> {:#06x}", previous_buttons, buttons);
+  }
   g_lx.store(int16_t(std::lround(g_stick_x * 32767.0f)));
   g_ly.store(int16_t(std::lround(-g_stick_y * 32767.0f)));
   g_lt.store(g_pressed[kBtnLT] ? 255 : 0);

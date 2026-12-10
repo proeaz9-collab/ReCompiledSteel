@@ -331,16 +331,23 @@ float PictureAspect(float window_aspect) {
   return rel > 0.99f && rel < 1.01f ? 0.0f : aspect;
 }
 
-// The resolution setting names a 16:9 size; for another picture shape the
-// internal frame takes that shape at the same width (narrower shapes) or
-// height (wider ones), so "720p" on a 1280x800 panel renders 1280x800.
+// Shape the internal frame to the selected picture aspect.
 void ShapeInternalResolution(float aspect, uint32_t& w, uint32_t& h) {
   if (aspect <= 0.0f) return;
+#if defined(__APPLE__) && TARGET_OS_IOS
+  // Fit the iPad's picture shape inside the chosen resolution budget.
+  if (float(w) / float(h) > aspect) {
+    w = uint32_t(float(h) * aspect + 0.5f) & ~1u;
+  } else {
+    h = uint32_t(float(w) / aspect + 0.5f) & ~1u;
+  }
+#else
   if (aspect < 16.0f / 9.0f) {
     h = (uint32_t(float(w) / aspect + 0.5f) + 1u) & ~1u;
   } else {
     w = (uint32_t(float(h) * aspect + 0.5f) + 1u) & ~1u;
   }
+#endif
 }
 
 // Handoff: the guest thread drops the newest serialized frame here (2026-09-06:
@@ -437,6 +444,7 @@ std::atomic<uint64_t> g_guest_draw_hooks_ns{0};
 std::atomic<uint64_t> g_guest_timed_frames{0};
 
 std::atomic<bool> g_screenshot_requested{false};
+std::atomic<bool> g_texture_trace_requested{false};
 
 void WorkerMain() {
   // The backend reports through printf (shader misses, skipped draws, Vulkan
@@ -600,6 +608,7 @@ void WorkerMain() {
     static uint32_t record_w = 0, record_h = 0;
     static bool shot_to_screenshots = false;  // F12 (else the test trigger)
     bool shot_this = false;
+    if (g_texture_trace_requested.exchange(false)) renderer->DrawListOnce();
     if (shot_countdown == 0 && g_screenshot_requested.exchange(false)) {
       shot_countdown = 1;
       shot_to_screenshots = true;
@@ -1062,6 +1071,10 @@ unsigned char* GuestBase() { return g_base; }
 void RequestScreenshot() {
   g_screenshot_requested.store(true);
   REXLOG_INFO("[native-present] screenshot requested");
+}
+
+void RequestTextureTrace() {
+  g_texture_trace_requested.store(true);
 }
 
 }  // namespace realsteel::native_present

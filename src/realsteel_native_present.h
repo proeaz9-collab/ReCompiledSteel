@@ -11,6 +11,8 @@
 namespace realsteel::native_present {
 // Any thread: the next presented frame is written to screenshots/ as PNG.
 void RequestScreenshot();
+// Any thread: write texture bindings for the next rendered frame to the log.
+void RequestTextureTrace();
 // The guest memory base once the game runs (nullptr before).
 unsigned char* GuestBase();
 }  // namespace realsteel::native_present

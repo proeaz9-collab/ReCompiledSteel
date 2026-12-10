@@ -1,5 +1,7 @@
 #include "stfs.h"
 
+#include <algorithm>
+#include <array>
 #include <cstring>
 #include <fstream>
 
@@ -224,7 +226,7 @@ bool Package::Extract(const std::filesystem::path& out_dir, std::string* error,
   std::filesystem::create_directories(out_dir, ec);
   const uint64_t total = total_bytes();
   uint64_t done = 0;
-  std::vector<uint8_t> data;
+  std::array<uint8_t, kBlock> data;
   for (const Entry& e : entries_) {
     std::filesystem::path target = out_dir;
     size_t start = 0;
@@ -244,14 +246,36 @@ bool Package::Extract(const std::filesystem::path& out_dir, std::string* error,
       continue;
     }
     std::filesystem::create_directories(target.parent_path(), ec);
-    if (!Read(e, data, error)) return false;
     std::ofstream f(target, std::ios::binary | std::ios::trunc);
-    if (!f || !f.write(reinterpret_cast<const char*>(data.data()), std::streamsize(data.size()))) {
+    if (!f) {
       if (error) *error = "cannot write " + target.string();
       return false;
     }
-    done += e.size;
-    if (progress) progress(done, total);
+    uint32_t block = e.start;
+    uint32_t remaining = e.size;
+    while (remaining != 0) {
+      const uint32_t bytes = std::min<uint32_t>(remaining, kBlock);
+      if (block >= total_blocks_ || !ReadAt(DataOffset(block), data.data(), bytes)) {
+        if (error) *error = path_.filename().string() + ": cannot read " + e.path;
+        return false;
+      }
+      if (!f.write(reinterpret_cast<const char*>(data.data()), bytes)) {
+        if (error) *error = "cannot write " + target.string();
+        return false;
+      }
+      remaining -= bytes;
+      done += bytes;
+      if (remaining != 0 && !NextBlock(block, &block)) {
+        if (error) *error = path_.filename().string() + ": hash table read error";
+        return false;
+      }
+      if (progress && (remaining == 0 || (remaining / kBlock) % 64 == 0)) progress(done, total);
+    }
+    f.close();
+    if (!f) {
+      if (error) *error = "cannot finish writing " + target.string();
+      return false;
+    }
   }
   return true;
 }

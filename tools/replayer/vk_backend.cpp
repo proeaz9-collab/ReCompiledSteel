@@ -20,6 +20,7 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <initializer_list>
 #include <mutex>
@@ -281,7 +282,8 @@ class Backend {
   uint32_t UploadTexture(uint32_t phys, uint64_t hash = 0);  // heap index; 0 = white fallback
   // Uploads a decoded 2D (set 0) or 6-layer cube (set 2) image; returns its
   // index in that heap.
-  uint32_t UploadDecoded(uint32_t phys, const DecodedTexture& tex, bool volume = false);
+  uint32_t UploadDecoded(uint32_t phys, const DecodedTexture& tex, bool volume = false,
+                         uint64_t hash = 0);
   void EnsureCubeFallback();               // cube heap index 0 = white
   VkPipeline GetPipeline(const PipelineKey& key, const ShaderInfo* vs,
                          const ShaderInfo* ps);
@@ -381,6 +383,15 @@ class Backend {
   float bottom_bar_top_ = 1e30f;           // Layout2D: this frame's help bar
   // Per-frame cost of first uses (logged for slow frames): textures fetched
   // and decoded from guest memory, uploads, pipelines built.
+  struct TextureBinding {
+    uint32_t phys = 0, width = 0, height = 0, mips = 0;
+    VkFormat format = VK_FORMAT_UNDEFINED;
+    const char* source = "unused";
+    uint64_t hash = 0;
+  };
+  std::array<TextureBinding, kMaxTextures> bound_2d_{};
+  std::array<TextureBinding, kMaxCubeTextures> bound_cube_{};
+  TextureBinding bound_volume_{};
   struct FaultDraw {
     uint64_t vs, ps, target;
     size_t command;
@@ -390,6 +401,8 @@ class Backend {
     uint32_t textures[rs::capture::kTextureSlots];
     uint32_t image_indices[rs::capture::kTextureSlots];
     uint32_t cube_indices[rs::capture::kTextureSlots];
+    uint32_t texture_formats[rs::capture::kTextureSlots];
+    uint64_t texture_hashes[rs::capture::kTextureSlots];
   };
   struct FaultFrame {
     uint64_t index = 0;
@@ -398,6 +411,10 @@ class Backend {
     uint32_t texture_count = 0, cube_count = 0;
     std::vector<FaultDraw> draws;
     std::vector<rs::capture::ResolveRecord> resolves;
+    std::vector<TextureBinding> bindings_2d, bindings_cube;
+    TextureBinding volume_binding;
+    VkDeviceSize upload_bytes = 0, constant_bytes = 0;
+    bool depth_resolves = true;
     void Print(const char* label) const;
   };
   FaultFrame recording_fault_frame_, submitted_fault_frame_;
@@ -915,6 +932,7 @@ class Backend {
     for (const RetiredImage& r : retired_images_) {
       if (replace_descriptors && r.descriptor_index != UINT32_MAX) {
         WriteFallbackDescriptors(0, r.descriptor_index, 1, white_2d_);
+        bound_2d_[r.descriptor_index] = bound_2d_[0];
       }
       if (r.view) vkDestroyImageView(device_, r.view, nullptr);
       if (r.image) vkDestroyImage(device_, r.image, nullptr);
@@ -989,6 +1007,9 @@ Backend::ResolveDst* Backend::EnsureResolveDst(uint32_t phys, uint32_t width,
   }
   dst = replacement;
   texture_indices_[phys] = dst.heap_index;
+  bound_2d_[dst.heap_index] = {phys, SW(width), SH(height), 1, format,
+      aspect == VK_IMAGE_ASPECT_DEPTH_BIT || format == VK_FORMAT_R32_SFLOAT
+          ? "depth-resolve" : "color-resolve"};
   return &dst;
 }
 
@@ -1077,19 +1098,6 @@ Backend::RtEntry* Backend::GetRt(uint64_t key, uint32_t need_w, uint32_t need_h)
     // Grow: a new size means a new use of the surface; content is dropped.
     w = std::max(w, it->second.width);
     h = std::max(h, it->second.height);
-    // The old images may already be referenced by this frame's command
-    // buffer (2026-10-02: a pass opened for a clear-only resolve at a stale
-    // small viewport, then the surface grew -> device loss / crash): retire
-    // them until the next frame start instead of destroying them now.
-    {
-      RtEntry& o = it->second;
-      retired_images_.push_back({o.color, o.color_mem, o.color_view});
-      retired_images_.push_back({o.depth, o.depth_mem, o.depth_view});
-      retired_images_.push_back({o.ms_color, o.ms_color_mem, o.ms_color_view});
-      retired_images_.push_back({o.ms_depth, o.ms_depth_mem, o.ms_depth_view});
-      o = RtEntry{};
-    }
-    rt_pool_.erase(it);
   }
   RtEntry entry;
   entry.width = w;
@@ -1124,8 +1132,16 @@ Backend::RtEntry* Backend::GetRt(uint64_t key, uint32_t need_w, uint32_t need_h)
     DestroyRt(entry);
     return nullptr;
   }
-  auto inserted = rt_pool_.emplace(key, entry);
-  return &inserted.first->second;
+  if (it == rt_pool_.end()) return &rt_pool_.emplace(key, entry).first->second;
+  // Keep the map entry stable while the frame holds pointers to it.
+  // Already recorded commands keep the old images until their fence.
+  RtEntry& old = it->second;
+  retired_images_.push_back({old.color, old.color_mem, old.color_view});
+  retired_images_.push_back({old.depth, old.depth_mem, old.depth_view});
+  retired_images_.push_back({old.ms_color, old.ms_color_mem, old.ms_color_view});
+  retired_images_.push_back({old.ms_depth, old.ms_depth_mem, old.ms_depth_view});
+  old = entry;
+  return &old;
 }
 
 VkDeviceSize Backend::AllocConst(VkDeviceSize bytes) {
@@ -1999,7 +2015,8 @@ uint32_t Backend::UploadTexture(uint32_t phys, uint64_t hash) {
     const auto t_fetched = std::chrono::steady_clock::now();
     stat_tex_fetch_ns_ += uint64_t((t_fetched - t_fetch).count());
     ++stat_tex_n_;
-    if (!fetched || tex.width == 0) {
+    const bool missing = !fetched || tex.width == 0;
+    if (missing) {
       missing_textures_[phys] = true;
       tex.width = tex.height = 1;
       tex.layers = 1;
@@ -2007,7 +2024,8 @@ uint32_t Backend::UploadTexture(uint32_t phys, uint64_t hash) {
     } else if (tex.width == kWidth && tex.height == kHeight) {
       frame_sized_textures_[phys] = true;
     }
-    const uint32_t index = UploadDecoded(phys, tex);
+    const uint32_t index = UploadDecoded(phys, tex, false, hash);
+    if (missing && index != 0) bound_2d_[index].source = "missing-fallback";
     stat_tex_up_ns_ += uint64_t((std::chrono::steady_clock::now() - t_fetched).count());
     if (index == 0 && arena_grow_) {
       // The upload buffer ran out (it grows before the next frame): white
@@ -2135,7 +2153,8 @@ void Backend::EnsureCubeFallback() {
   UploadDecoded(0, white);  // cube heap index 0
 }
 
-uint32_t Backend::UploadDecoded(uint32_t phys, const DecodedTexture& full, bool volume) {
+uint32_t Backend::UploadDecoded(uint32_t phys, const DecodedTexture& full, bool volume,
+                                uint64_t hash) {
   // Half-size textures (low-end setting): 2x2 box filter, 2D textures of
   // 256 px and up only (small ones and cube maps as they are).
   DecodedTexture half;
@@ -2351,6 +2370,12 @@ uint32_t Backend::UploadDecoded(uint32_t phys, const DecodedTexture& full, bool 
   if (options_.metal_layer != nullptr && !WaitFlight()) return 0;
   vkUpdateDescriptorSets(device_, 1, &write, 0, nullptr);
 
+  const char* source = "guest-upload";
+  if (volume) source = "volume-fallback";
+  else if (phys == 0) source = "white-fallback";
+  else if (phys == 0xFFFFFFFFu) source = "black-fallback";
+  auto& binding = volume ? bound_volume_ : cube ? bound_cube_[index] : bound_2d_[index];
+  binding = {phys, tex.width, tex.height, mip_levels, format, source, hash};
   if (volume) return index;
   if (cube) {
     if (phys != 0) cube_indices_[phys] = index;
@@ -2851,6 +2876,18 @@ void Backend::FaultFrame::Print(const char* label) const {
               "textures=%u cubes=%u draws=%zu resolves=%zu\n",
               label, static_cast<unsigned long long>(index), width, height, swap_image,
               front_buffer, texture_count, cube_count, draws.size(), resolves.size());
+  std::printf("[gpu-fault] upload_bytes=%llu constant_bytes=%llu depth_resolves=%u\n",
+              static_cast<unsigned long long>(upload_bytes),
+              static_cast<unsigned long long>(constant_bytes), unsigned(depth_resolves));
+  const auto print_binding = [](const char* heap, size_t i, const TextureBinding& b) {
+    std::printf("[gpu-fault] texture heap=%s index=%zu phys=%08X hash=%016llX source=%s "
+                  "size=%ux%u mips=%u vk_format=%d expected_layout=shader-read\n",
+                  heap, i, b.phys, static_cast<unsigned long long>(b.hash), b.source,
+                  b.width, b.height, b.mips, int(b.format));
+  };
+  for (size_t i = 0; i < bindings_2d.size(); ++i) print_binding("2d", i, bindings_2d[i]);
+  for (size_t i = 0; i < bindings_cube.size(); ++i) print_binding("cube", i, bindings_cube[i]);
+  print_binding("volume", 0, volume_binding);
   for (const FaultDraw& d : draws) {
     std::printf("[gpu-fault] draw cmd=%zu pass=%u rt=%08llX caller=%08X "
                 "vs=%016llX ps=%016llX new=%d topology=%u stride=%u samples=%u "
@@ -2861,8 +2898,10 @@ void Backend::FaultFrame::Print(const char* label) const {
                 int(d.indexed), d.viewport_w, d.viewport_h);
     for (uint32_t slot = 0; slot < rs::capture::kTextureSlots; ++slot) {
       if (d.textures[slot]) {
-        std::printf(" s%u=%08X/2d:%u/cube:%u", slot, d.textures[slot],
-                    d.image_indices[slot], d.cube_indices[slot]);
+        std::printf(" s%u=%08X/2d:%u/cube:%u/fmt:%08X/hash:%016llX", slot,
+                    d.textures[slot], d.image_indices[slot], d.cube_indices[slot],
+                    d.texture_formats[slot],
+                    static_cast<unsigned long long>(d.texture_hashes[slot]));
       }
     }
     std::printf("\n");
@@ -3565,6 +3604,13 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
   auto take_front_snapshot = [&](uint32_t front_phys) {
     end_pass();
     pass_resumable = true;
+    if (last_draw_rt->width < kWidth || last_draw_rt->height < kHeight) {
+      last_draw_rt = final_rt;
+    }
+    if (!last_draw_rt->cleared_once) {
+      texture_indices_[front_phys] = 1;  // black until there is a rendered frame
+      return;
+    }
     ResolveDst* target = EnsureResolveDst(front_phys, kWidth, kHeight,
                                           VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT);
     if (!target) return;
@@ -3572,9 +3618,6 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
     if (options_.trace) {
       std::printf("[trace] front snapshot %08X -> 2D heap %u (textures=%u)\n",
                   front_phys, dst.heap_index, texture_count_);
-    }
-    if (last_draw_rt->width < kWidth || last_draw_rt->height < kHeight) {
-      last_draw_rt = final_rt;  // a small scratch surface cannot be the frame
     }
     VkImageMemoryBarrier2 barriers[2] = {};
     barriers[0].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
@@ -3691,7 +3734,8 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
     }
   };
 
-  const bool track_gpu_fault = options_.metal_layer != nullptr;
+  const bool log_texture_frame = draw_list_once_;
+  const bool track_gpu_fault = options_.metal_layer != nullptr || log_texture_frame;
   if (track_gpu_fault) {
     recording_fault_frame_.draws.clear();
     recording_fault_frame_.draws.reserve(frame.draws.size());
@@ -4333,10 +4377,12 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
           vs->container_fnv, ps->container_fnv, cur_key, trace_ci, pass_index,
           d.dispatch_caller, topology, stride, active_samples,
           index_count != 0 ? index_count : d.count, draw_vp_w, draw_vp_h,
-          index_count != 0, stat_pipe_n_ != pipeline_count_before, {}, {}, {}});
+          index_count != 0, stat_pipe_n_ != pipeline_count_before, {}, {}, {}, {}, {}});
       std::memcpy(trace.textures, d.textures, sizeof(trace.textures));
       std::memcpy(trace.image_indices, shared + kShared2DBase / 4, sizeof(trace.image_indices));
       std::memcpy(trace.cube_indices, shared + kSharedCubeBase / 4, sizeof(trace.cube_indices));
+      std::memcpy(trace.texture_formats, d.texture_fmt, sizeof(trace.texture_formats));
+      std::memcpy(trace.texture_hashes, d.texture_hash, sizeof(trace.texture_hashes));
     }
     last_draw_rt = cur_rt;
     ++draws_in_pass;
@@ -4372,6 +4418,7 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
     // resolve copied whatever an earlier screen left in the surface (a white
     // logo screen -> a white-out through the glow composite).
     if (pending_clear && !rendering_active) begin_pass();
+    if (!cur_rt || !cur_rt->cleared_once) return;
     end_pass();
     pass_resumable = true;
     // Ambient occlusion (option): once a frame, on the 3D scene, before the
@@ -4380,67 +4427,83 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
       ao_done = true;
       RunAmbientOcclusion(cur_rt);
     }
-        const uint32_t dst_w = (r.fetch[2] & 0x1FFF) + 1;
-        const uint32_t dst_h = ((r.fetch[2] >> 13) & 0x1FFF) + 1;
-        if (rs::capture::DrawRecord::IsDepthFormat(r.fetch[1])) {
-          // Shadow maps and screen depth use the pass's depth attachment.
-          if (!options_.no_depth_resolves) {
-            copy_depth_to(cur_rt, r.phys, dst_w, dst_h);
-          }
-          return;
-        }
-        ResolveDst* target = EnsureResolveDst(r.phys, dst_w, dst_h,
-                                              VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT);
-        if (!target) return;
-        ResolveDst& dst = *target;
-        // Transition src RT -> TRANSFER_SRC, dst -> TRANSFER_DST.
-        VkImageMemoryBarrier2 barriers[2] = {};
-        barriers[0].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
-        barriers[0].srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
-        barriers[0].srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
-        barriers[0].dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
-        barriers[0].dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
-        barriers[0].oldLayout = cur_rt->layout;
-        barriers[0].newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-        barriers[0].image = cur_rt->color;
-        barriers[0].subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        barriers[1] = barriers[0];
-        barriers[1].srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-        barriers[1].srcAccessMask = VK_ACCESS_2_MEMORY_READ_BIT;
-        barriers[1].dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-        barriers[1].oldLayout = dst.layout;
-        barriers[1].newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-        barriers[1].image = dst.image;
-        VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-        dep.imageMemoryBarrierCount = 2;
-        dep.pImageMemoryBarriers = barriers;
-        vkCmdPipelineBarrier2(cmd_, &dep);
-        cur_rt->layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    const uint32_t dst_w = (r.fetch[2] & 0x1FFF) + 1;
+    const uint32_t dst_h = ((r.fetch[2] >> 13) & 0x1FFF) + 1;
+    if (rs::capture::DrawRecord::IsDepthFormat(r.fetch[1])) {
+      // Shadow maps and screen depth use the pass's depth attachment.
+      if (!options_.no_depth_resolves) {
+        copy_depth_to(cur_rt, r.phys, dst_w, dst_h);
+      }
+      return;
+    }
+    ResolveDst* target = EnsureResolveDst(r.phys, dst_w, dst_h,
+                                          VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT);
+    if (!target) return;
+    ResolveDst& dst = *target;
+    // Transition src RT -> TRANSFER_SRC, dst -> TRANSFER_DST.
+    VkImageMemoryBarrier2 barriers[2] = {};
+    barriers[0].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+    barriers[0].srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+    barriers[0].srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+    barriers[0].dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+    barriers[0].dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
+    barriers[0].oldLayout = cur_rt->layout;
+    barriers[0].newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    barriers[0].image = cur_rt->color;
+    barriers[0].subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    barriers[1] = barriers[0];
+    barriers[1].srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    barriers[1].srcAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+    barriers[1].dstStageMask |= VK_PIPELINE_STAGE_2_CLEAR_BIT;
+    barriers[1].dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    barriers[1].oldLayout = dst.layout;
+    barriers[1].newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    barriers[1].image = dst.image;
+    VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    dep.imageMemoryBarrierCount = 2;
+    dep.pImageMemoryBarriers = barriers;
+    vkCmdPipelineBarrier2(cmd_, &dep);
+    cur_rt->layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
 
-        VkImageCopy copy{};
-        copy.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-        copy.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-        copy.extent = {SW(std::min(cur_rt->width, dst.width)),
-                       SH(std::min(cur_rt->height, dst.height)), 1};
-        vkCmdCopyImage(cmd_, cur_rt->color, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                       dst.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
-                       &copy);
+    VkImageCopy copy{};
+    copy.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    copy.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    copy.extent = {SW(std::min(cur_rt->width, dst.width)),
+                   SH(std::min(cur_rt->height, dst.height)), 1};
+    if (copy.extent.width < SW(dst.width) || copy.extent.height < SH(dst.height)) {
+      // A later composite can sample outside the copied region.
+      const VkClearColorValue clear{};
+      vkCmdClearColorImage(cmd_, dst.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                           &clear, 1, &barriers[1].subresourceRange);
+      VkMemoryBarrier2 cleared{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+      cleared.srcStageMask = VK_PIPELINE_STAGE_2_CLEAR_BIT;
+      cleared.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+      cleared.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+      cleared.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+      VkDependencyInfo after_clear{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+      after_clear.memoryBarrierCount = 1;
+      after_clear.pMemoryBarriers = &cleared;
+      vkCmdPipelineBarrier2(cmd_, &after_clear);
+    }
+    vkCmdCopyImage(cmd_, cur_rt->color, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                   dst.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
+                   &copy);
 
-        VkImageMemoryBarrier2 to_read{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
-        to_read.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
-        to_read.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-        to_read.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
-                               VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT;
-        to_read.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
-        to_read.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-        to_read.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        to_read.image = dst.image;
-        to_read.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        VkDependencyInfo dep2{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-        dep2.imageMemoryBarrierCount = 1;
-        dep2.pImageMemoryBarriers = &to_read;
-        vkCmdPipelineBarrier2(cmd_, &dep2);
-        dst.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    VkImageMemoryBarrier2 to_read{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+    to_read.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_CLEAR_BIT;
+    to_read.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    to_read.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+                           VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT;
+    to_read.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+    to_read.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    to_read.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    to_read.image = dst.image;
+    to_read.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    VkDependencyInfo dep2{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    dep2.imageMemoryBarrierCount = 1;
+    dep2.pImageMemoryBarriers = &to_read;
+    vkCmdPipelineBarrier2(cmd_, &dep2);
+    dst.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
   };
 
   for (size_t ci = 0; ci < frame.commands.size(); ++ci) {
@@ -4717,6 +4780,17 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
   if (last_draw_rt->width < kWidth || last_draw_rt->height < kHeight) {
     last_draw_rt = final_rt;
   }
+  if (!last_draw_rt->cleared_once) {
+    // A new render target has no defined pixels yet, including after GPU
+    // recovery. Start with an empty presentation image.
+    vp_x = vp_y = 0;
+    vp_w = kWidth;
+    vp_h = kHeight;
+    pass_samples = 1;
+    begin_pass();
+    end_pass();
+    if (!last_draw_rt->cleared_once) return false;
+  }
   // Copy out the full-frame render target and write the BMP.
   {
     VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
@@ -4760,7 +4834,7 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
       capture_used_ = true;
       shot_w_ = SW(kWidth);
       shot_h_ = SH(kHeight);
-    } else if (Unscaled()) {
+    } else if (want_rgba && Unscaled()) {
       vkCmdCopyImageToBuffer(cmd_, last_draw_rt->color,
                              VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback_, 1,
                              &copy);
@@ -4970,6 +5044,12 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
     recording_fault_frame_.texture_count = texture_count_;
     recording_fault_frame_.cube_count = cube_count_;
     recording_fault_frame_.resolves = frame.resolves;
+    recording_fault_frame_.bindings_2d.assign(bound_2d_.begin(), bound_2d_.begin() + texture_count_);
+    recording_fault_frame_.bindings_cube.assign(bound_cube_.begin(), bound_cube_.begin() + cube_count_);
+    recording_fault_frame_.volume_binding = bound_volume_;
+    recording_fault_frame_.upload_bytes = arena_used_;
+    recording_fault_frame_.constant_bytes = cbuf_used_;
+    recording_fault_frame_.depth_resolves = !options_.no_depth_resolves;
   }
   if (!StopForGpuError("vkQueueSubmit", vkQueueSubmit(queue_, 1, &submit, slots_[slot_].fence),
                        true)) {
@@ -4977,6 +5057,10 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
   }
   slots_[slot_].in_flight = true;
   if (track_gpu_fault) std::swap(recording_fault_frame_, submitted_fault_frame_);
+  if (log_texture_frame) {
+    submitted_fault_frame_.Print("requested texture trace");
+    std::fflush(stdout);
+  }
   if (present_index != UINT32_MAX) {
     VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
     pi.waitSemaphoreCount = 1;

@@ -9,6 +9,7 @@ on:
       - 'ios/**'
       - 'src/**'
       - 'tools/replayer/**'
+      - 'tools/setup/**'
       - 'thirdparty/*.patch'
   workflow_dispatch:
 

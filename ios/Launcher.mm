@@ -3,6 +3,7 @@
 
 #include <SDL3/SDL_video.h>
 
+#include <exception>
 #include <fstream>
 #include <utility>
 
@@ -230,27 +231,47 @@ UIButton* Button(NSString* title, BOOL prominent) {
   const rs::setup::Plan plan{packages_.game, packages_.update, {},
                             documents / "Installed", user_data};
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-    std::string error;
-    double last = -1;
-    const bool ok = rs::setup::Run(plan, [](const std::string&) {},
-        [&](double fraction, const std::string& stage) {
-          if (fraction - last < 0.01 && fraction < 1) return;
-          last = fraction;
-          NSString* title = Text(stage);
-          dispatch_async(dispatch_get_main_queue(), ^{
-            self->progress_.progress = static_cast<float>(fraction);
-            self->status_.text = title;
-          });
-        }, &error);
-    if (ok && !std::ofstream(plan.dest / ".complete")) {
-      error = "Could not save the installation status.";
+    @autoreleasepool {
+      std::string error;
+      double last = -1;
+      std::ofstream install_log(plan.dest.parent_path() / "install.log", std::ios::trunc);
+      install_log << "Install started\n" << std::flush;
+      bool ok = false;
+      try {
+        ok = rs::setup::Run(plan, [&](const std::string& line) {
+            install_log << line << '\n' << std::flush;
+          },
+          [&](double fraction, const std::string& stage) {
+            if (fraction - last < 0.01 && fraction < 1) return;
+            last = fraction;
+            install_log << static_cast<int>(fraction * 100) << "% " << stage << '\n' << std::flush;
+            NSString* title = Text(stage);
+            dispatch_async(dispatch_get_main_queue(), ^{
+              self->progress_.progress = static_cast<float>(fraction);
+              self->status_.text = title;
+            });
+          }, &error);
+        if (ok) {
+          const auto staged = plan.dest / ".complete.partial";
+          std::ofstream marker(staged, std::ios::trunc);
+          marker.close();
+          std::error_code ec;
+          if (marker) fs::rename(staged, plan.dest / ".complete", ec);
+          if (!marker || ec) error = "Could not save the installation status.";
+        }
+      } catch (const std::exception& ex) {
+        error = ex.what();
+      }
+      if (ok && error.empty()) install_log << "Install completed\n";
+      else install_log << "Install failed: " << error << '\n';
+      install_log.flush();
+      NSString* message = ok && error.empty() ? @"Installation complete."
+          : Text(error.empty() ? "Installation failed." : error);
+      dispatch_async(dispatch_get_main_queue(), ^{
+        [self refresh];
+        self->status_.text = message;
+      });
     }
-    NSString* message = ok && error.empty() ? @"Installation complete."
-        : Text(error.empty() ? "Installation failed." : error);
-    dispatch_async(dispatch_get_main_queue(), ^{
-      [self refresh];
-      self->status_.text = message;
-    });
   });
 }
 
