@@ -131,6 +131,11 @@ the pinned FFmpeg submodule with Emscripten and verifies that the resulting
 the check. Set `REXGLUE_WEB_FFMPEG_ROOT` to that output directory when
 configuring the WebAssembly SDK with CMake.
 
+Apply `runtime/sdl-wasm64-audio.patch` inside the SDK's pinned
+`thirdparty/sdl3` checkout when building for `wasm64`. It normalizes
+pointers received by the SDL Web Audio callbacks before indexing
+WebAssembly memory.
+
 ### SDL browser surface
 
 The WebAssembly SDL window exposes a `WebCanvasSurface` with its canvas

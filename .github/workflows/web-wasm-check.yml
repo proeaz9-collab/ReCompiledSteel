@@ -170,6 +170,8 @@ jobs:
           source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
           git -C "$RUNNER_TEMP/rexglue" apply "$GITHUB_WORKSPACE/web/runtime/rexglue-wasm-platform.patch"
           git -C "$RUNNER_TEMP/rexglue" apply "$GITHUB_WORKSPACE/web/runtime/rexglue-wasm-codegen.patch"
+          git -C "$RUNNER_TEMP/rexglue/thirdparty/sdl3" apply \
+            "$GITHUB_WORKSPACE/web/runtime/sdl-wasm64-audio.patch"
           mkdir -p "$RUNNER_TEMP/sdk-probe"
           cat > "$RUNNER_TEMP/sdk-probe/CMakeLists.txt" <<'EOF'
           cmake_minimum_required(VERSION 3.25)
