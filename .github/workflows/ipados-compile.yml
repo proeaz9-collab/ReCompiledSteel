@@ -23,6 +23,11 @@ jobs:
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
+      - name: Verify Xenos depth texture decoding
+        run: |
+          c++ -std=c++23 -O2 -Itools/replayer tools/replayer/texture_decode.cpp \
+            tools/replayer/tests/depth_texture_test.cpp -o "$RUNNER_TEMP/depth-texture-test"
+          "$RUNNER_TEMP/depth-texture-test"
       - name: Fetch the headers used by the renderer and window code
         run: |
           set -euo pipefail

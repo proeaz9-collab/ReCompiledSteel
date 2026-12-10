@@ -14,6 +14,7 @@ struct DecodedTexture {
   uint32_t height = 0;
   uint32_t layers = 1;        // 6 for cube maps (+X -X +Y -Y +Z -Z)
   std::vector<uint8_t> rgba;  // layers*width*height*4, row-major per layer
+  std::vector<float> depth;   // single-channel 2D depth, when present
 };
 
 // Returns false (with a printed reason) for unsupported formats.

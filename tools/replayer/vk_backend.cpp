@@ -717,19 +717,39 @@ class Backend {
     acquire_sem_ = slots_[i].acquire_sem;
     render_sem_ = slots_[i].render_sem;
   }
+  bool StopForGpuError(const char* operation, VkResult result, bool attempted_submit = false) {
+    if (result == VK_SUCCESS) return true;
+    if (!gpu_failed_) {
+      std::printf("[vk] %s failed with %d; stopping GPU submissions\n", operation, int(result));
+      if (options_.metal_layer) {
+        submitted_fault_frame_.Print("last submitted frame");
+        if (attempted_submit) recording_fault_frame_.Print("attempted submission");
+      }
+      std::fflush(stdout);
+    }
+    gpu_failed_ = true;
+    window_open_ = false;
+    return false;
+  }
   // Blocks until no submitted frame is executing.
-  void WaitFlight() {
+  bool WaitFlight() {
+    if (gpu_failed_) return false;
     for (FrameSlot& slot : slots_) {
       if (!slot.in_flight) continue;
       const auto t0 = std::chrono::steady_clock::now();
-      vkWaitForFences(device_, 1, &slot.fence, VK_TRUE, UINT64_MAX);
+      if (!StopForGpuError("vkWaitForFences",
+                           vkWaitForFences(device_, 1, &slot.fence, VK_TRUE, UINT64_MAX))) {
+        return false;
+      }
       if (recording_) {  // a stall in the middle of recording a frame
         stall_ns_ += uint64_t((std::chrono::steady_clock::now() - t0).count());
         ++stall_count_;
       }
       slot.in_flight = false;
     }
+    return true;
   }
+  bool gpu_failed_ = false;
   bool recording_ = false;  // between the start of a frame's record and its submit
   uint64_t stall_ns_ = 0, stall_count_ = 0;
 
@@ -836,7 +856,7 @@ class Backend {
   // fixed slots and no per-slot eviction, so when it nears full everything
   // (textures, cube maps, resolve targets) is dropped and re-uploaded on
   // demand — one hitch and one lost frame of glow feedback.
-  void ResetTextureHeap();
+  bool ResetTextureHeap();
   void UploadFallbacks();
   void DestroyRt(RtEntry& rt);
   uint64_t frame_counter_ = 0;
@@ -942,7 +962,12 @@ Backend::ResolveDst* Backend::EnsureResolveDst(uint32_t phys, uint32_t width,
   write.descriptorCount = 1;
   write.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
   write.pImageInfo = &info;
-  WaitFlight();
+  if (!WaitFlight()) {
+    vkDestroyImageView(device_, replacement.view, nullptr);
+    vkDestroyImage(device_, replacement.image, nullptr);
+    vkFreeMemory(device_, replacement.memory, nullptr);
+    return nullptr;
+  }
   vkUpdateDescriptorSets(device_, 1, &write, 0, nullptr);
 
   if (dst.image) {
@@ -971,6 +996,7 @@ bool Backend::EnsureMultisample(RtEntry* rt, uint32_t samples) {
       !AllocImage(device_, phys_, SW(rt->width), SH(rt->height), VK_FORMAT_D32_SFLOAT,
                   VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, &rt->ms_depth,
                   &rt->ms_depth_mem, 1, 1, bits)) {
+    DestroyMultisample(*rt);
     return false;
   }
   VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
@@ -979,12 +1005,14 @@ bool Backend::EnsureMultisample(RtEntry* rt, uint32_t samples) {
   vci.format = VK_FORMAT_R8G8B8A8_UNORM;
   vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
   if (vkCreateImageView(device_, &vci, nullptr, &rt->ms_color_view) != VK_SUCCESS) {
+    DestroyMultisample(*rt);
     return false;
   }
   vci.image = rt->ms_depth;
   vci.format = VK_FORMAT_D32_SFLOAT;
   vci.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
   if (vkCreateImageView(device_, &vci, nullptr, &rt->ms_depth_view) != VK_SUCCESS) {
+    DestroyMultisample(*rt);
     return false;
   }
   rt->ms_samples = samples;
@@ -1062,8 +1090,10 @@ Backend::RtEntry* Backend::GetRt(uint64_t key, uint32_t need_w, uint32_t need_h)
                       VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
                   &entry.color, &entry.color_mem) ||
       !AllocImage(device_, phys_, SW(w), SH(h), VK_FORMAT_D32_SFLOAT,
-                  VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                  VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                      VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
                   &entry.depth, &entry.depth_mem)) {
+    DestroyRt(entry);
     return nullptr;
   }
   VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
@@ -1073,6 +1103,7 @@ Backend::RtEntry* Backend::GetRt(uint64_t key, uint32_t need_w, uint32_t need_h)
   vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
   if (vkCreateImageView(device_, &vci, nullptr, &entry.color_view) !=
       VK_SUCCESS) {
+    DestroyRt(entry);
     return nullptr;
   }
   vci.image = entry.depth;
@@ -1080,6 +1111,7 @@ Backend::RtEntry* Backend::GetRt(uint64_t key, uint32_t need_w, uint32_t need_h)
   vci.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
   if (vkCreateImageView(device_, &vci, nullptr, &entry.depth_view) !=
       VK_SUCCESS) {
+    DestroyRt(entry);
     return nullptr;
   }
   auto inserted = rt_pool_.emplace(key, entry);
@@ -2027,8 +2059,8 @@ void Backend::UploadFallbacks() {
   }
 }
 
-void Backend::ResetTextureHeap() {
-  vkDeviceWaitIdle(device_);
+bool Backend::ResetTextureHeap() {
+  if (!StopForGpuError("vkDeviceWaitIdle", vkDeviceWaitIdle(device_))) return false;
   std::printf("[vk] texture heap reset (%u 2D / %u cube / %zu resolve targets)\n",
               texture_count_, cube_count_, resolve_dsts_.size());
   for (VkImageView v : image_views_) vkDestroyImageView(device_, v, nullptr);
@@ -2052,6 +2084,7 @@ void Backend::ResetTextureHeap() {
   frame_sized_textures_.clear();
   texture_count_ = 0;
   cube_count_ = 0;
+  return true;
 }
 
 void Backend::EnsureCubeFallback() {
@@ -2067,7 +2100,7 @@ uint32_t Backend::UploadDecoded(uint32_t phys, const DecodedTexture& full, bool 
   // Half-size textures (low-end setting): 2x2 box filter, 2D textures of
   // 256 px and up only (small ones and cube maps as they are).
   DecodedTexture half;
-  const bool halve = options_.half_textures && full.layers == 1 && full.width >= 256 &&
+  const bool halve = full.depth.empty() && options_.half_textures && full.layers == 1 && full.width >= 256 &&
                      full.height >= 256 && full.rgba.size() >= size_t(full.width) * full.height * 4;
   if (halve) {
     half.width = full.width / 2;
@@ -2102,29 +2135,60 @@ uint32_t Backend::UploadDecoded(uint32_t phys, const DecodedTexture& full, bool 
   // trilinear minification (crowd at distance, the robots' reflection cube
   // map through fast-varying reflection vectors); level-0-only sampling
   // aliases into noise and makes the reflections harsh.
+  VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;
+  if (!tex.depth.empty()) {
+    VkFormatProperties properties{};
+    vkGetPhysicalDeviceFormatProperties(phys_, VK_FORMAT_R32_SFLOAT, &properties);
+    const VkFormatFeatureFlags required = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
+        VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+    if ((properties.optimalTilingFeatures & required) == required) {
+      format = VK_FORMAT_R32_SFLOAT;
+    }
+  }
+  const void* pixels = format == VK_FORMAT_R32_SFLOAT
+      ? static_cast<const void*>(tex.depth.data()) : tex.rgba.data();
+  const size_t pixel_bytes = format == VK_FORMAT_R32_SFLOAT
+      ? tex.depth.size() * sizeof(float) : tex.rgba.size();
+  if (pixel_bytes != uint64_t(tex.width) * tex.height * tex.layers * 4) return 0;
+  if (arena_used_ + pixel_bytes + 16 > arena_bytes_ - arena_bytes_ / 4) {
+    if (!arena_grow_) {
+      std::printf("[vk] texture uploads deferred to the next frame (upload buffer %.0f MB)\n",
+                  double(arena_bytes_) / 1048576.0);
+    }
+    arena_grow_ = true;
+    return 0;
+  }
   uint32_t mip_levels = 1;
-  while ((tex.width >> mip_levels) > 0 || (tex.height >> mip_levels) > 0) {
+  // Depth resolves have one level. Preserve that sampling behavior when
+  // uploading the corresponding guest texture before a resolve is seen.
+  while (tex.depth.empty() && ((tex.width >> mip_levels) > 0 || (tex.height >> mip_levels) > 0)) {
     ++mip_levels;
   }
-  VkImage image;
-  VkDeviceMemory memory;
+  VkImage image = VK_NULL_HANDLE;
+  VkDeviceMemory memory = VK_NULL_HANDLE;
   if (!AllocImage(device_, phys_, tex.width, tex.height,
-                  VK_FORMAT_R8G8B8A8_UNORM,
+                  format,
                   VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-                      VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                      (mip_levels > 1 ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0),
                   &image, &memory, tex.layers, mip_levels, VK_SAMPLE_COUNT_1_BIT,
                   volume ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D)) {
+    if (image) vkDestroyImage(device_, image, nullptr);
+    if (memory) vkFreeMemory(device_, memory, nullptr);
     return 0;
   }
   VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
   vci.viewType = volume ? VK_IMAGE_VIEW_TYPE_3D
                         : cube ? VK_IMAGE_VIEW_TYPE_CUBE : VK_IMAGE_VIEW_TYPE_2D;
   vci.image = image;
-  vci.format = VK_FORMAT_R8G8B8A8_UNORM;
+  vci.format = format;
   vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, mip_levels, 0,
                           tex.layers};
   VkImageView view;
-  if (vkCreateImageView(device_, &vci, nullptr, &view) != VK_SUCCESS) return 0;
+  if (vkCreateImageView(device_, &vci, nullptr, &view) != VK_SUCCESS) {
+    vkDestroyImage(device_, image, nullptr);
+    vkFreeMemory(device_, memory, nullptr);
+    return 0;
+  }
 
   // Stage pixels in the arena and record the copy into the setup command
   // buffer (already recording during texture upload phase). Layers are
@@ -2133,20 +2197,14 @@ uint32_t Backend::UploadDecoded(uint32_t phys, const DecodedTexture& full, bool 
   // vertex / constant data - a burst of big texture-pack textures filled it
   // and the frame's draws then read outside it (device lost). A texture
   // that does not fit waits a frame (white for that frame; the arena grows).
-  if (arena_used_ + tex.rgba.size() + 16 > arena_bytes_ - arena_bytes_ / 4) {
-    if (!arena_grow_) {
-      std::printf("[vk] texture uploads deferred to the next frame (upload buffer %.0f MB)\n",
-                  double(arena_bytes_) / 1048576.0);
-    }
-    arena_grow_ = true;
+  const VkDeviceSize at = Alloc(pixel_bytes, 16);
+  if (at == VkDeviceSize(-1)) {
     vkDestroyImageView(device_, view, nullptr);
     vkDestroyImage(device_, image, nullptr);
     vkFreeMemory(device_, memory, nullptr);
     return 0;
   }
-  const VkDeviceSize at = Alloc(tex.rgba.size(), 16);
-  if (at == VkDeviceSize(-1)) return 0;
-  std::memcpy(arena_ptr_ + at, tex.rgba.data(), tex.rgba.size());
+  std::memcpy(arena_ptr_ + at, pixels, pixel_bytes);
 
   VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
   barrier.srcStageMask = VK_PIPELINE_STAGE_2_NONE;
@@ -2251,7 +2309,7 @@ uint32_t Backend::UploadDecoded(uint32_t phys, const DecodedTexture& full, bool 
   // GPU idle a frame).
   // On Metal the argument buffer is shared by overlapping submissions.
   // Finish the previous frame before changing it during texture streaming.
-  if (options_.metal_layer != nullptr) WaitFlight();
+  if (options_.metal_layer != nullptr && !WaitFlight()) return 0;
   vkUpdateDescriptorSets(device_, 1, &write, 0, nullptr);
 
   if (volume) return index;
@@ -2778,7 +2836,7 @@ void Backend::FaultFrame::Print(const char* label) const {
 
 bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
                           bool want_rgba) {
-  if (!initialized_) return false;
+  if (!initialized_ || gpu_failed_) return false;
   if (!options_.dump_passes_dir.empty()) want_rgba = true;
   // Profiling (2026-09-15): CPU recording vs GPU (submit -> idle), averaged
   // over 120 frames into the print log.
@@ -2794,8 +2852,7 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
   arena_peak_ = std::max(arena_peak_, arena_used_);  // what the last frame used
   arena_peak_ever_ = std::max(arena_peak_ever_, arena_used_);
   if ((arena_grow_ || arena_peak_ever_ > arena_bytes_ / 2) && arena_bytes_ < kArenaMaxBytes) {
-    WaitFlight();
-    vkDeviceWaitIdle(device_);
+    if (!WaitFlight()) return false;
     arena_bytes_ = std::min(kArenaMaxBytes, arena_bytes_ * 2);
     for (FrameSlot& slot : slots_) {
       DestroyArena(slot);
@@ -2838,25 +2895,26 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
   }
 #endif
   if (options_.window && swapchain_dirty_) {
-    vkDeviceWaitIdle(device_);
+    if (!StopForGpuError("vkDeviceWaitIdle", vkDeviceWaitIdle(device_))) return false;
     DestroySwapchain();
     if (!CreateSwapchain()) return false;
   }
   // The other slot: its last frame (two frames ago) finished before the
   // previous frame was submitted.
   UseSlot(slot_ ^ 1u);
-  if (slots_[slot_].in_flight) WaitFlight();
+  if (slots_[slot_].in_flight && !WaitFlight()) return false;
   GpuCollect();
-  VK_CHECK(vkResetCommandBuffer(cmd_, 0));
+  if (!StopForGpuError("vkResetCommandBuffer", vkResetCommandBuffer(cmd_, 0))) return false;
   ++frame_counter_;
   // Headroom for one frame's worth of new content (a fight binds ~200
   // textures) plus its resolve targets.
   if (options_.anisotropy != sampler_anisotropy_) CreateTextureSampler();
+  if (gpu_failed_) return false;
   // Resolution scale changed (settings page): every scaled image goes; the
   // frame rebuilds what it uses.
   const bool rescale = pending_w_ != out_w_ || pending_h_ != out_h_;
   if (rescale) {
-    vkDeviceWaitIdle(device_);
+    if (!StopForGpuError("vkDeviceWaitIdle", vkDeviceWaitIdle(device_))) return false;
     for (auto& [key, rt] : rt_pool_) DestroyRt(rt);
     rt_pool_.clear();
     if (present_src_view_) vkDestroyImageView(device_, present_src_view_, nullptr);
@@ -2874,12 +2932,12 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
   const bool heap_reset = rescale || texture_reload_ || texture_count_ + 320 > kMaxTextures ||
                           cube_count_ + 16 > kMaxCubeTextures;
   texture_reload_ = false;
-  if (heap_reset) ResetTextureHeap();
-  if (!retired_images_.empty()) WaitFlight();  // the frame in flight may use them
+  if (heap_reset && !ResetTextureHeap()) return false;
+  if (!retired_images_.empty() && !WaitFlight()) return false;
   DestroyRetired();
   for (auto& [key, rt] : rt_pool_) {
     if (rt.ms_pending_samples != 0 && rt.ms_color != VK_NULL_HANDLE) {
-      WaitFlight();
+      if (!WaitFlight()) return false;
       std::printf("[vk] rt %08llX: multisample set %ux -> %ux (recreated)\n",
                   static_cast<unsigned long long>(key), rt.ms_samples,
                   rt.ms_pending_samples);
@@ -2956,7 +3014,7 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
   }
   if (!overlay_ops_.empty() && options_.window && swapchain_ != VK_NULL_HANDLE &&
       EnsurePresentResources()) {
-    WaitFlight();  // replaced textures are destroyed on the spot
+    if (!WaitFlight()) return false;  // replaced textures are destroyed on the spot
     ProcessOverlayOps();
   }
   // v13: the frame names the exact content of each texture it sampled;
@@ -2983,6 +3041,7 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
     }
   }
   prefetched_.clear();
+  if (gpu_failed_) return false;
 
   vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS,
                           pipeline_layout_, 0, 4, sets_, 0, nullptr);
@@ -3602,6 +3661,11 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
   // payload offset - and the arena copy is shared.
   std::unordered_map<uint64_t, VkDeviceSize> vb_cache;
   std::unordered_map<uint32_t, VkDeviceSize> bank_cache;
+  std::unordered_map<uint64_t, uint32_t> index_max_cache;
+  const auto has_payload = [&](uint32_t offset, uint32_t length) {
+    return offset != kInvalidPayloadOffset && offset <= frame.payload_blob.size() &&
+           length <= frame.payload_blob.size() - offset;
+  };
   auto emit_draw = [&](const DrawRecord& d) {
     float alpha_threshold = 0.0f;  // set from the v12 state below
     if (trace_ci > options_.max_draw_cmd || trace_ci < options_.min_draw_cmd) {
@@ -3731,21 +3795,31 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
     const uint8_t* vertex_src = nullptr;
     uint32_t vertex_bytes = 0;
     if (indexed) {
-      if (d.vb_payload_offset[0] == kInvalidPayloadOffset ||
-          d.vb_payload_offset[0] + d.vb_bytes[0] > frame.payload_blob.size()) {
+      if (!has_payload(d.vb_payload_offset[0], d.vb_bytes[0])) {
         ++skipped;
         return;
       }
       vertex_src = frame.payload_blob.data() + d.vb_payload_offset[0];
       vertex_bytes = d.vb_bytes[0];
     } else {
-      if (d.payload_offset == kInvalidPayloadOffset ||
-          d.payload_offset + d.payload_bytes > frame.payload_blob.size()) {
+      if (!has_payload(d.payload_offset, d.payload_bytes)) {
         ++skipped;
         return;
       }
       vertex_src = frame.payload_blob.data() + d.payload_offset;
       vertex_bytes = d.payload_bytes;
+    }
+    const uint32_t available_vertices = vertex_bytes / stride;
+    if (d.count == 0 || available_vertices == 0 ||
+        (!indexed && d.count > available_vertices)) {
+      ++skipped;
+      return;
+    }
+    VkDeviceSize zero_at = VkDeviceSize(-1);
+    if (!vs->zero_inputs.empty()) {
+      zero_at = Alloc(16, 16);
+      if (zero_at == VkDeviceSize(-1)) { ++skipped; return; }
+      std::memset(arena_ptr_ + zero_at, 0, 16);
     }
     const uint64_t vb_key =
         (uint64_t(indexed ? d.vb_payload_offset[0] : d.payload_offset) << 32) | vertex_bytes;
@@ -3764,27 +3838,48 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
     uint32_t index_count = 0;
     uint32_t topology = uint32_t(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
     if (indexed) {
-      if (d.ib_payload_offset == kInvalidPayloadOffset ||
-          d.ib_payload_offset + d.ib_bytes > frame.payload_blob.size() ||
+      if (!has_payload(d.ib_payload_offset, d.ib_bytes) || d.count > d.ib_bytes / 2 ||
           d.Uses32BitIndices()) {
         ++skipped;
         return;
       }
       const uint8_t* src = frame.payload_blob.data() + d.ib_payload_offset;
       index_count = d.count;
-      ib_at = Alloc(size_t(index_count) * 2, 16);
-      if (ib_at == VkDeviceSize(-1)) { ++skipped; return; }
-      rs::capture::CopySwap16(arena_ptr_ + ib_at, src, size_t(index_count) * 2);
       switch (d.primitive_type) {
         case 4: topology = uint32_t(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST); break;
         case 6: topology = uint32_t(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP); break;
         default: ++skipped; return;
       }
+      if (options_.metal_layer) {
+        const bool restart = topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;
+        const uint64_t key = (uint64_t(d.ib_payload_offset) << 32) | (uint64_t(index_count) << 1) | restart;
+        auto [entry, inserted] = index_max_cache.try_emplace(key, 0);
+        if (inserted) {
+          for (uint32_t i = 0; i < index_count; ++i) {
+            const uint32_t index = (uint32_t(src[2 * i]) << 8) | src[2 * i + 1];
+            if (!restart || index != 0xFFFF) entry->second = std::max(entry->second, index);
+          }
+        }
+        if (entry->second >= available_vertices) {
+          static unsigned warnings = 0;
+          if (warnings < 8) {
+            ++warnings;
+            std::printf("[vk] draw %zu: index %u exceeds captured vertex count %u\n",
+                        trace_ci, entry->second, available_vertices);
+          }
+          ++skipped;
+          return;
+        }
+      }
+      ib_at = Alloc(size_t(index_count) * 2, 16);
+      if (ib_at == VkDeviceSize(-1)) { ++skipped; return; }
+      rs::capture::CopySwap16(arena_ptr_ + ib_at, src, size_t(index_count) * 2);
     } else {
       // Inline draws: prim 13 = quadlist -> synth indices; strips as-is.
       const uint32_t vertex_count = d.count;
       if (d.primitive_type == 13) {
         const uint32_t quads = vertex_count / 4;
+        if (quads == 0 || quads > 0x10000u / 4) { ++skipped; return; }
         index_count = quads * 6;
         ib_at = Alloc(size_t(index_count) * 2, 16);
         if (ib_at == VkDeviceSize(-1)) { ++skipped; return; }
@@ -4205,12 +4300,8 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
                        0, sizeof(push), push);
     const VkDeviceSize vb_offset = vb_at;
     vkCmdBindVertexBuffers(cmd_, 0, 1, &arena_, &vb_offset);
-    if (!vs->zero_inputs.empty()) {
-      const VkDeviceSize zero_at = Alloc(16, 16);
-      if (zero_at != VkDeviceSize(-1)) {
-        std::memset(arena_ptr_ + zero_at, 0, 16);
-        vkCmdBindVertexBuffers(cmd_, 1, 1, &arena_, &zero_at);
-      }
+    if (zero_at != VkDeviceSize(-1)) {
+      vkCmdBindVertexBuffers(cmd_, 1, 1, &arena_, &zero_at);
     }
     if (index_count != 0) {
       vkCmdBindIndexBuffer(cmd_, arena_, ib_at, VK_INDEX_TYPE_UINT16);
@@ -4244,12 +4335,8 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
     }
         const uint32_t dst_w = (r.fetch[2] & 0x1FFF) + 1;
         const uint32_t dst_h = ((r.fetch[2] >> 13) & 0x1FFF) + 1;
-        // Shadow maps (small targets / float format): our passes lack the
-        // game's tiny viewports, so the copies would be garbage that puts
-        // the whole world in shadow. Leave them at the white fallback
-        // (= unoccluded) until shadow-pass viewports are recovered.
         if (rs::capture::DrawRecord::IsDepthFormat(r.fetch[1])) {
-          // Depth resolve (shadow maps, k_32_FLOAT): copy the pass's depth.
+          // Shadow maps and screen depth use the pass's depth attachment.
           if (!options_.no_depth_resolves) {
             copy_depth_to(cur_rt, r.phys, dst_w, dst_h);
           }
@@ -4569,6 +4656,7 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
     }
   }
 
+  if (gpu_failed_) return false;
   end_pass();
   if (draw_list_once_) {
     std::printf("[drawlist] end of frame %llu (scene composite %s)\n",
@@ -4667,21 +4755,20 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
   // TRANSFER_SRC after the readback copy) into the acquired swapchain image.
   uint32_t present_index = UINT32_MAX;
   uint64_t acquire_ns = 0;
-  if (options_.window && swapchain_ != VK_NULL_HANDLE) {
+  if (options_.window && swapchain_ != VK_NULL_HANDLE && EnsurePresentResources()) {
     const auto acquire_start = std::chrono::steady_clock::now();
     const VkResult acq = vkAcquireNextImageKHR(device_, swapchain_, UINT64_MAX,
                                                acquire_sem_, VK_NULL_HANDLE,
                                                &present_index);
     acquire_ns = uint64_t((std::chrono::steady_clock::now() - acquire_start).count());
+    if (acq == VK_ERROR_DEVICE_LOST) return StopForGpuError("vkAcquireNextImageKHR", acq);
     if (acq == VK_ERROR_SURFACE_LOST_KHR) surface_lost_ = true;
     if (acq == VK_ERROR_OUT_OF_DATE_KHR || (acq == VK_SUBOPTIMAL_KHR && kRebuildOnSuboptimal)) {
       swapchain_dirty_ = true;
     }
     if (acq != VK_SUCCESS && acq != VK_SUBOPTIMAL_KHR) present_index = UINT32_MAX;
   }
-  if (present_index != UINT32_MAX && !EnsurePresentResources()) {
-    present_index = UINT32_MAX;  // (acquired image is simply not presented)
-  }
+  if (gpu_failed_) return false;
   if (present_index != UINT32_MAX) {
     VkImage sc = sc_images_[present_index];
     // Output (TRANSFER_SRC after the readback copy) -> present source.
@@ -4804,7 +4891,7 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
     vkCmdPipelineBarrier2(cmd_, &dep);
   }
   if (gpu_used_[slot_] != 0) GpuStamp(VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
-  VK_CHECK(vkEndCommandBuffer(cmd_));
+  if (!StopForGpuError("vkEndCommandBuffer", vkEndCommandBuffer(cmd_))) return false;
 
   VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
   submit.commandBufferCount = 1;
@@ -4824,9 +4911,9 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
   // executes them in order anyway).
   const auto t_submit = std::chrono::steady_clock::now();
   recording_ = false;
-  WaitFlight();
+  if (!WaitFlight()) return false;
   const auto t_waited = std::chrono::steady_clock::now();
-  VK_CHECK(vkResetFences(device_, 1, &slots_[slot_].fence));
+  if (!StopForGpuError("vkResetFences", vkResetFences(device_, 1, &slots_[slot_].fence))) return false;
   if (track_gpu_fault) {
     recording_fault_frame_.index = frame.index;
     recording_fault_frame_.width = out_w_;
@@ -4837,22 +4924,12 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
     recording_fault_frame_.cube_count = cube_count_;
     recording_fault_frame_.resolves = frame.resolves;
   }
-  const auto report_device_loss = [&](const char* operation) {
-    std::printf("[vk] device lost in %s for frame %llu\n", operation,
-                static_cast<unsigned long long>(frame.index));
-    if (track_gpu_fault) {
-      // Metal executes asynchronously: a submit error can report the
-      // command buffer immediately before the one we are submitting.
-      submitted_fault_frame_.Print("previous submission");
-      recording_fault_frame_.Print("current submission");
-    }
-    std::fflush(stdout);
-    window_open_ = false;
-  };
-  const VkResult submitted = vkQueueSubmit(queue_, 1, &submit, slots_[slot_].fence);
-  if (submitted == VK_ERROR_DEVICE_LOST) report_device_loss("vkQueueSubmit");
-  VK_CHECK(submitted);
+  if (!StopForGpuError("vkQueueSubmit", vkQueueSubmit(queue_, 1, &submit, slots_[slot_].fence),
+                       true)) {
+    return false;
+  }
   slots_[slot_].in_flight = true;
+  if (track_gpu_fault) std::swap(recording_fault_frame_, submitted_fault_frame_);
   if (present_index != UINT32_MAX) {
     VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
     pi.waitSemaphoreCount = 1;
@@ -4862,17 +4939,15 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
     pi.pImageIndices = &present_index;
     const VkResult pr = vkQueuePresentKHR(queue_, &pi);
     if (pr == VK_ERROR_DEVICE_LOST) {
-      report_device_loss("vkQueuePresentKHR");
-      return false;
+      return StopForGpuError("vkQueuePresentKHR", pr);
     }
     if (pr == VK_ERROR_SURFACE_LOST_KHR) surface_lost_ = true;
     if (pr == VK_ERROR_OUT_OF_DATE_KHR || (pr == VK_SUBOPTIMAL_KHR && kRebuildOnSuboptimal)) {
       swapchain_dirty_ = true;
     }
   }
-  if (track_gpu_fault) std::swap(recording_fault_frame_, submitted_fault_frame_);
   // Readbacks, pass dumps and --vktrace read what this frame wrote.
-  if (want_rgba || options_.trace) WaitFlight();
+  if ((want_rgba || options_.trace) && !WaitFlight()) return false;
   {
     const auto t_done = std::chrono::steady_clock::now();
     static uint64_t rec_ns = 0, acquire_total_ns = 0, wait_ns = 0, tail_ns = 0, n = 0;
@@ -5136,7 +5211,7 @@ void Backend::SavePipelineCache() {
 Backend::~Backend() {
   if (device_ != VK_NULL_HANDLE) {
     vkDeviceWaitIdle(device_);
-    if (pipelines_unsaved_ > 0) SavePipelineCache();
+    if (!gpu_failed_ && pipelines_unsaved_ > 0) SavePipelineCache();
     if (pipeline_cache_) vkDestroyPipelineCache(device_, pipeline_cache_, nullptr);
     for (auto& [key, pipeline] : pipelines_) {
       if (pipeline) vkDestroyPipeline(device_, pipeline, nullptr);
@@ -5619,7 +5694,7 @@ bool Backend::EnsureAoResources(VkFormat color_format) {
   // The occlusion image: one channel, the size of the frame area.
   const uint32_t w = SW(kWidth), h = SH(kHeight);
   if (ao_image_ != VK_NULL_HANDLE && (ao_image_w_ != w || ao_image_h_ != h)) {
-    WaitFlight();
+    if (!WaitFlight()) return false;
     vkDestroyImageView(device_, ao_image_view_, nullptr);
     vkDestroyImage(device_, ao_image_, nullptr);
     vkFreeMemory(device_, ao_image_mem_, nullptr);
@@ -5647,7 +5722,7 @@ bool Backend::EnsureAoResources(VkFormat color_format) {
   }
   if (ao_pipeline_ != VK_NULL_HANDLE && ao_pipeline_format_ == color_format) return true;
   if (ao_pipeline_ != VK_NULL_HANDLE) {
-    WaitFlight();
+    if (!WaitFlight()) return false;
     vkDestroyPipeline(device_, ao_pipeline_, nullptr);
     vkDestroyPipeline(device_, ao_blur_pipeline_, nullptr);
     ao_pipeline_ = ao_blur_pipeline_ = VK_NULL_HANDLE;
@@ -5740,7 +5815,7 @@ void Backend::RunAmbientOcclusion(RtEntry* rt) {
   if (rt == nullptr || rt->depth == VK_NULL_HANDLE || !rt->depth_ready) return;
   if (!EnsureAoResources(VK_FORMAT_R8G8B8A8_UNORM)) return;
   if (ao_bound_view_ != rt->depth_view) {
-    WaitFlight();  // the set may be in use by the frame in flight
+    if (!WaitFlight()) return;  // the set may be in use by the frame in flight
     VkDescriptorImageInfo img[2] = {};
     img[0].imageView = rt->depth_view;
     img[0].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -5934,7 +6009,7 @@ bool Backend::EnsurePresentResources() {
     VK_CHECK(vkCreatePipelineLayout(device_, &pli, nullptr, &present_layout_));
   }
   if (!present_src_written_) {
-    WaitFlight();
+    if (!WaitFlight()) return false;
     VkDescriptorImageInfo img{};
     img.imageView = present_src_view_;
     img.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -6030,7 +6105,7 @@ bool Backend::EnsurePresentResources() {
 // The one sampler every game texture is read through; recreated when the
 // anisotropy setting changes.
 bool Backend::CreateTextureSampler() {
-  WaitFlight();  // the old sampler / the set may be in use by the frame in flight
+  if (!WaitFlight()) return false;  // the frame in flight may be using the sampler
   const float aniso = std::min(max_anisotropy_,
                                float(std::max(1u, options_.anisotropy)));
   // Sampler i = U mode (i / 3) x V mode (i % 3): repeat, mirror, clamp - the

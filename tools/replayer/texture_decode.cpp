@@ -1,6 +1,8 @@
 #include "texture_decode.h"
 
 #include <algorithm>
+#include <bit>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 
@@ -30,7 +32,8 @@ uint32_t TiledElementOffset(uint32_t x, uint32_t y, uint32_t aligned_width,
 // truncated dump) are left zero.
 std::vector<uint8_t> UntileSurface(const std::vector<uint8_t>& src,
                                    uint32_t width_elems, uint32_t height_elems,
-                                   uint32_t pitch_elems, uint32_t elem_bytes) {
+                                   uint32_t pitch_elems, uint32_t elem_bytes,
+                                   bool reject_truncated = false) {
   const uint32_t aligned_w =
       (std::max(pitch_elems, width_elems) + 31u) & ~31u;
   std::vector<uint8_t> dst(size_t(width_elems) * height_elems * elem_bytes, 0);
@@ -39,6 +42,7 @@ std::vector<uint8_t> UntileSurface(const std::vector<uint8_t>& src,
       const size_t src_off =
           size_t(TiledElementOffset(x, y, aligned_w, elem_bytes)) * elem_bytes;
       if (src_off + elem_bytes > src.size()) {
+        if (reject_truncated) return {};
         continue;
       }
       std::memcpy(&dst[(size_t(y) * width_elems + x) * elem_bytes],
@@ -54,6 +58,12 @@ constexpr uint32_t kFmt_4_4_4_4 = 15;
 constexpr uint32_t kFmt_DXT1 = 18;
 constexpr uint32_t kFmt_DXT2_3 = 19;
 constexpr uint32_t kFmt_DXT4_5 = 20;
+constexpr uint32_t kFmt_24_8 = 22;
+constexpr uint32_t kFmt_32_FLOAT = 36;
+
+bool IsDepthFormat(uint32_t format) {
+  return format == kFmt_24_8 || format == kFmt_32_FLOAT;
+}
 
 uint16_t ReadU16(const uint8_t* p) { return uint16_t(p[0] | (p[1] << 8)); }
 
@@ -162,6 +172,7 @@ void DecodeBcBlock(const uint8_t* block, uint32_t fmt, DecodedTexture& out,
 bool DecodeFace(const std::string& path, const uint32_t fetch[6],
                 std::vector<uint8_t> data, DecodedTexture& out) {
   const uint32_t fmt = fetch[1] & 0x3F;
+  const bool depth = IsDepthFormat(fmt);
   const uint32_t endian = (fetch[1] >> 6) & 0x3;
   const uint32_t tiled = fetch[0] >> 31;
   const uint32_t pitch_px = ((fetch[0] >> 22) & 0x1FF) << 5;
@@ -225,8 +236,8 @@ bool DecodeFace(const std::string& path, const uint32_t fetch[6],
       const uint32_t block_bytes = fmt == kFmt_DXT1 ? 8 : 16;
       data = UntileSurface(data, (span_w + 3) / 4, (span_h + 3) / 4,
                            row_px / 4, block_bytes);
-    } else if (fmt == kFmt_8_8_8_8) {
-      data = UntileSurface(data, span_w, span_h, row_px, 4);
+    } else if (fmt == kFmt_8_8_8_8 || depth) {
+      data = UntileSurface(data, span_w, span_h, row_px, 4, depth);
     } else if (fmt == kFmt_4_4_4_4) {
       data = UntileSurface(data, span_w, span_h, row_px, 2);
     } else {
@@ -236,6 +247,36 @@ bool DecodeFace(const std::string& path, const uint32_t fetch[6],
       return false;
     }
     row_px = span_w;  // Tightly packed now.
+  }
+
+  if (depth) {
+    const size_t end = (size_t(span_h - 1) * row_px + span_w) * 4;
+    if (data.size() < end) {
+      std::printf("  [tex] truncated depth format %u: %s\n", fmt, path.c_str());
+      out.width = out.height = 0;
+      return false;
+    }
+    const size_t pixels = size_t(out.width) * out.height;
+    out.depth.resize(pixels);
+    out.rgba.resize(pixels * 4);
+    for (uint32_t y = 0; y < out.height; ++y) {
+      for (uint32_t x = 0; x < out.width; ++x) {
+        const uint8_t* src = data.data() + (size_t(y + pack_y) * row_px + x + pack_x) * 4;
+        const uint32_t word = uint32_t(src[0]) | (uint32_t(src[1]) << 8) |
+                              (uint32_t(src[2]) << 16) | (uint32_t(src[3]) << 24);
+        // Xenos stores D24 in the high bits, with stencil in the low byte.
+        const float value = fmt == kFmt_24_8 ? float(word >> 8) / 16777215.0f
+                                            : std::bit_cast<float>(word);
+        const size_t pixel = size_t(y) * out.width + x;
+        out.depth[pixel] = value;
+        const uint8_t gray = std::isnan(value) ? 0 :
+            static_cast<uint8_t>(std::clamp(value, 0.0f, 1.0f) * 255.0f + 0.5f);
+        uint8_t* rgba = out.rgba.data() + pixel * 4;
+        rgba[0] = rgba[1] = rgba[2] = gray;
+        rgba[3] = 255;
+      }
+    }
+    return true;
   }
 
   out.rgba.assign(size_t(out.width) * out.height * 4, 0);
@@ -322,6 +363,7 @@ bool LoadXtx(const std::string& path, DecodedTexture& out) {
 
 bool DecodeGuestTexture(const std::string& path, const uint32_t fetch[6],
                         std::vector<uint8_t> data, DecodedTexture& out) {
+  out = {};
   const uint32_t dimension = (fetch[5] >> 9) & 0x3;  // 3 = cube
   if (dimension != 3) {
     out.layers = 1;
@@ -330,6 +372,7 @@ bool DecodeGuestTexture(const std::string& path, const uint32_t fetch[6],
   // Cube dump: 6 faces at a 4 KB-aligned face stride (see the game-side
   // dumper). Decode each face as a 2D surface and stack the RGBA planes.
   const uint32_t fmt = fetch[1] & 0x3F;
+  if (IsDepthFormat(fmt)) return false;
   const uint32_t tiled = fetch[0] >> 31;
   const uint32_t pitch_px = ((fetch[0] >> 22) & 0x1FF) << 5;
   const uint32_t width = (fetch[2] & 0x1FFF) + 1;
