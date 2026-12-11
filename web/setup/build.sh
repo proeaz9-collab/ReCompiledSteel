@@ -17,14 +17,15 @@ mkdir -p -- "$output_dir"
     -I "$root/tools/setup" "$root/tools/setup/"{install.cpp,stfs.cpp} "$script_dir/installer.cpp" \
     -o "$output_dir/installer.mjs"
 
-cp -- "$script_dir/"{index.html,setup.mjs,worker.mjs} "$output_dir/"
+cp -- "$script_dir/"{index.html,setup.mjs,setup.css,worker.mjs,arena.webp,display-cyrillic.woff2,display-latin.woff2,font-OFL.txt} "$output_dir/"
 cp -- "$zip_library/index.min.js" "$output_dir/zip.mjs"
 cp -- "$zip_library/LICENSE" "$output_dir/zip-LICENSE.txt"
 
 runtime_dir="${2:-}"
 if [[ -n "$runtime_dir" ]]; then
-    cp -- "$runtime_dir/"{rexglue-boot.mjs,rexglue-boot.wasm} "$script_dir/"{serve.py,pages-isolation.js} "$output_dir/"
+    cp -- "$runtime_dir/"{rexglue-boot-compat.mjs,rexglue-boot-compat.wasm} "$script_dir/"{serve.py,pages-isolation.js} "$output_dir/"
     cp -- "$script_dir/runtime-readme.md" "$output_dir/README.md"
+    "$root/web/graphics/replay/build-smoke-test.sh" "$output_dir/replay"
     printf 'export const includesRuntime = true\n' > "$output_dir/runtime-config.mjs"
 else
     printf 'export const includesRuntime = false\n' > "$output_dir/runtime-config.mjs"

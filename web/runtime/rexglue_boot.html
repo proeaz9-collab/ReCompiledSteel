@@ -6,7 +6,7 @@
 <h1>Перевірка запуску ReXGlue</h1>
 <output aria-live="polite">Запуск…</output>
 <script type="module">
-import boot from './rexglue-boot.mjs'
+import boot from './rexglue-boot-compat.mjs'
 
 const output = document.querySelector('output')
 const fail = message => { output.textContent = message }

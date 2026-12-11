@@ -6,7 +6,7 @@ function assert(value, message) {
   if (!value) throw new Error(message)
 }
 
-async function checkGpu(reader, operations) {
+async function checkGpu(reader, operations, canvas) {
   const adapter = await navigator.gpu?.requestAdapter()
   if (!adapter) throw new Error('WebGPU unavailable')
   const device = await adapter.requestDevice()
@@ -114,6 +114,16 @@ async function checkGpu(reader, operations) {
     const center = pixels.subarray(8 * 256 + 8 * 4, 8 * 256 + 9 * 4).join()
     assert(center === '0,64,255,255', `Unexpected shaded pixel after two passes: ${center}`)
     assert(pixels.subarray(0, 4).join() === '0,0,0,255', 'Invalid target clear')
+    if (canvas) {
+      const [width, height] = size
+      const rgba = new Uint8ClampedArray(width * height * 4)
+      for (let y = 0; y < height; y++) {
+        rgba.set(pixels.subarray(y * 256, y * 256 + width * 4), y * width * 4)
+      }
+      canvas.width = width
+      canvas.height = height
+      canvas.getContext('2d').putImageData(new ImageData(rgba, width, height), 0, 0)
+    }
   } finally {
     readback.destroy()
     for (const target of targets.values()) target.destroy()
@@ -124,7 +134,7 @@ async function checkGpu(reader, operations) {
   }
 }
 
-async function run() {
+export async function runReplayCheck(canvas) {
   const reader = await createCaptureReader()
   const fixture = makeCapture()
   const { drawCount, commandCount, resolveCount, frontBuffer } = reader.load(fixture)
@@ -159,7 +169,7 @@ async function run() {
   assert(triangle.indexFormat === 'uint16' && triangle.indices.join() === '0,0,1,0,2,0', 'Index byte-order mismatch')
   const strip = reader.geometry(2)
   assert(strip.topology === 'triangle-strip' && indices32(strip).join() === '0,1,2,4294967295,0,2,3', 'Strip restart mismatch')
-  if (typeof document !== 'undefined') await checkGpu(reader, operations)
+  if (typeof document !== 'undefined') await checkGpu(reader, operations, canvas)
 
   const malformed = fixture.slice()
   const headerBytes = 40 + 256 * 16 * 2 + 32
@@ -188,11 +198,11 @@ async function run() {
 }
 
 if (typeof document === 'undefined') {
-  console.log(await run())
-} else {
-  const status = document.querySelector('output')
+  console.log(await runReplayCheck())
+} else if (document.querySelector('[data-replay-status]')) {
+  const status = document.querySelector('[data-replay-status]')
   try {
-    status.textContent = await run()
+    status.textContent = await runReplayCheck()
   } catch (error) {
     status.textContent = error.message
     throw error

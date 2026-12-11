@@ -8,7 +8,8 @@ output_dir="${3:?Provide the output directory}"
 mkdir -p -- "$output_dir"
 sdk_lib="$sdk_dir/out/web-wasm64"
 
-"${EMXX:-em++}" -std=c++23 -O1 -sMEMORY64=1 -msimd128 -fexceptions -pthread \
+# Keep the SDK ABI, then lower memory addressing for browsers without Memory64.
+"${EMXX:-em++}" -std=c++23 -O1 -sMEMORY64=2 -msimd128 -fexceptions -pthread \
     -sPTHREAD_POOL_SIZE=2 -sPROXY_TO_PTHREAD=1 -sASYNCIFY=1 -sEXIT_RUNTIME=1 \
     -sALLOW_MEMORY_GROWTH=1 -sENVIRONMENT=node,web,worker \
     -sEXPORTED_RUNTIME_METHODS=FS \
@@ -19,10 +20,10 @@ sdk_lib="$sdk_dir/out/web-wasm64"
     "$sdk_lib/librexruntime.a" "$sdk_lib/libSDL3.a" "$sdk_lib/libfmt.a" "$sdk_lib/libspdlog.a" \
     "$sdk_lib/libxxhash.a" "$sdk_lib/libaes128.a" "$sdk_lib/libmspack.a" "$sdk_lib/libo1heap.a" \
     "$ffmpeg_dir/lib/libavcodec.a" "$ffmpeg_dir/lib/libavutil.a" \
-    -o "$output_dir/rexglue-boot.mjs"
+    -o "$output_dir/rexglue-boot-compat.mjs"
 
 cp -- "$script_dir/rexglue_boot.html" "$output_dir/index.html"
-node - "$output_dir/rexglue-boot.mjs" <<'JS'
+node - "$output_dir/rexglue-boot-compat.mjs" <<'JS'
 const { pathToFileURL } = require('node:url')
 
 import(pathToFileURL(process.argv[2])).then(({ default: boot }) => new Promise((resolve, reject) => {

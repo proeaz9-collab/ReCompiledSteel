@@ -2,13 +2,17 @@ import { includesRuntime } from './runtime-config.mjs'
 
 const form = document.querySelector('form')
 const button = form.querySelector('button')
+const screen = document.querySelector('#screen')
+const openScreen = document.querySelector('#open-screen')
+const screenStatus = document.querySelector('#screen-status')
+const canvas = screen.querySelector('canvas')
 const output = document.querySelector('output')
 const progress = document.querySelector('progress')
 let worker
 const loadExecutable = includesRuntime && await enableThreadedRuntime()
 
 async function enableThreadedRuntime() {
-  if (crossOriginIsolated) return true
+  if (crossOriginIsolated) return typeof SharedArrayBuffer === 'function'
   if (!navigator.serviceWorker) return false
   button.disabled = true
   output.textContent = 'Підготовка WebAssembly…'
@@ -33,7 +37,7 @@ async function enableThreadedRuntime() {
 }
 
 async function checkExecutable(executable, patch) {
-  const { default: boot } = await import('./rexglue-boot.mjs')
+  const { default: boot } = await import('./rexglue-boot-compat.mjs')
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => fail('Час очікування минув.'), 30_000)
     function fail(reason) {
@@ -59,8 +63,30 @@ async function checkExecutable(executable, patch) {
   })
 }
 
+openScreen.addEventListener('click', async () => {
+  openScreen.disabled = true
+  button.disabled = true
+  screenStatus.textContent = 'Перевірка графіки…'
+  try {
+    const { runReplayCheck } = await import('./replay/smoke.mjs')
+    await runReplayCheck(canvas)
+    canvas.hidden = false
+    screenStatus.textContent = 'WebGPU відобразив тестовий кадр.'
+  } catch (error) {
+    console.error(error)
+    screenStatus.textContent = 'Не вдалося відобразити тестовий кадр. Перевір підтримку WebGPU у браузері.'
+  } finally {
+    button.disabled = false
+    openScreen.disabled = false
+  }
+})
+
 form.addEventListener('submit', event => {
   event.preventDefault()
+  if (button.disabled) return
+  openScreen.disabled = true
+  canvas.hidden = true
+  screenStatus.textContent = ''
   const files = new FormData(form)
   worker?.terminate()
   worker = new Worker(new URL('./worker.mjs', import.meta.url), { type: 'module' })
@@ -90,6 +116,7 @@ form.addEventListener('submit', event => {
         try {
           await checkExecutable(data.executable, data.patch)
           finish('ReXGlue завантажив default.xex і застосував Title Update.')
+          openScreen.disabled = false
         } catch (error) {
           finish(`Не вдалося завантажити виконуваний файл. ${error.message}`)
         }

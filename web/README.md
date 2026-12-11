@@ -51,7 +51,7 @@ This diagnostic verifies package preparation. The separate
 `browser-setup-runtime` Actions artifact also passes both executable files to
 the WebAssembly ReXGlue loader and applies the title update locally. Extract
 that artifact and run `python3 serve.py` from it. Open
-http://127.0.0.1:8080 in a browser with Wasm64 and thread support.
+http://127.0.0.1:8080 in a browser with WebAssembly thread support.
 
 ## GitHub Pages
 
