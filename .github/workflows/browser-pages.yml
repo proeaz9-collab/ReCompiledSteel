@@ -1,0 +1,68 @@
+name: Publish browser build to GitHub Pages
+
+on:
+  workflow_run:
+    workflows: [Browser WebAssembly check]
+    branches: [browser]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Run ID of the browser build to publish
+        type: string
+        required: true
+
+permissions:
+  actions: read
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: browser-pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Verify the source build
+        id: build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id || github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID")
+          jq -e --arg repo "$GITHUB_REPOSITORY" '
+            .path == ".github/workflows/web-wasm-check.yml" and
+            .head_repository.full_name == $repo and
+            .head_branch == "browser" and .status == "completed" and
+            (.event == "push" or .event == "workflow_dispatch")
+          ' <<< "$run" >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs" --paginate |
+            jq -es 'map(.jobs[]) | map(select(.conclusion == "success") | .name) as $passed |
+              ($passed | index("guest-memory")) != null and
+              ($passed | index("ReXGlue SDK wasm64 compatibility")) != null' >/dev/null
+          echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.build.outputs.run_id }}
+          name: browser-setup-runtime
+          path: build
+      - name: Stage the static website
+        run: |
+          set -euo pipefail
+          mkdir pages
+          cp build/{index.html,installer.mjs,installer.wasm,pages-isolation.js,rexglue-boot.mjs,rexglue-boot.wasm,runtime-config.mjs,setup.mjs,worker.mjs,zip.mjs,zip-LICENSE.txt} pages/
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: pages
+      - uses: actions/deploy-pages@v4
+        id: deployment
