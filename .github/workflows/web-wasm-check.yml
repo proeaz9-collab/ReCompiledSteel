@@ -235,3 +235,34 @@ jobs:
           name: rexglue-wasm64-sdk-log
           path: ${{ runner.temp }}/rexglue-wasm64.log
           if-no-files-found: error
+  publish-pages:
+    name: Publish browser build to GitHub Pages
+    if: github.ref == 'refs/heads/browser'
+    needs: [guest-memory, sdk-wasm64]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    concurrency:
+      group: browser-pages
+      cancel-in-progress: true
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: browser-setup-runtime
+          path: pages
+      - name: Prepare the static site
+        run: |
+          rm pages/serve.py pages/README.md
+          touch pages/.nojekyll
+          test -f pages/index.html
+          test -f pages/rexglue-boot.wasm
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: pages
+      - uses: actions/deploy-pages@v4
+        id: deployment

@@ -23,7 +23,7 @@ cp -- "$zip_library/LICENSE" "$output_dir/zip-LICENSE.txt"
 
 runtime_dir="${2:-}"
 if [[ -n "$runtime_dir" ]]; then
-    cp -- "$runtime_dir/"{rexglue-boot.mjs,rexglue-boot.wasm} "$script_dir/serve.py" "$output_dir/"
+    cp -- "$runtime_dir/"{rexglue-boot.mjs,rexglue-boot.wasm} "$script_dir/"{serve.py,pages-isolation.js} "$output_dir/"
     cp -- "$script_dir/runtime-readme.md" "$output_dir/README.md"
     printf 'export const includesRuntime = true\n' > "$output_dir/runtime-config.mjs"
 else

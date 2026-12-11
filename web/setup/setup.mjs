@@ -5,7 +5,32 @@ const button = form.querySelector('button')
 const output = document.querySelector('output')
 const progress = document.querySelector('progress')
 let worker
-const loadExecutable = includesRuntime && crossOriginIsolated
+const loadExecutable = includesRuntime && await enableThreadedRuntime()
+
+async function enableThreadedRuntime() {
+  if (crossOriginIsolated) return true
+  if (!navigator.serviceWorker) return false
+  button.disabled = true
+  output.textContent = 'Підготовка WebAssembly…'
+  try {
+    if (sessionStorage.getItem('realsteel-isolation-reload')) return false
+    await navigator.serviceWorker.register(new URL('./pages-isolation.js', import.meta.url))
+    const active = await Promise.race([
+      navigator.serviceWorker.ready,
+      new Promise(resolve => setTimeout(resolve, 5000)),
+    ])
+    if (active) {
+      sessionStorage.setItem('realsteel-isolation-reload', '1')
+      location.reload()
+    }
+  } catch (error) {
+    console.warn('WebAssembly isolation could not be initialized', error)
+  } finally {
+    button.disabled = false
+    output.textContent = ''
+  }
+  return false
+}
 
 async function checkExecutable(executable, patch) {
   const { default: boot } = await import('./rexglue-boot.mjs')
@@ -69,7 +94,7 @@ form.addEventListener('submit', event => {
           finish(`Не вдалося завантажити виконуваний файл. ${error.message}`)
         }
       } else {
-        const isolationHint = includesRuntime ? ' Для перевірки запуску потрібні заголовки COOP і COEP.' : ''
+        const isolationHint = includesRuntime ? ' Для перевірки запуску відкрий сторінку в браузері з підтримкою потоків WebAssembly та дозволеними service workers.' : ''
         finish(`Пакети перевірено. default.xex (${data.executableBytes} байтів), default.xexp (${data.patchBytes} байтів).${isolationHint}`)
       }
     } else {

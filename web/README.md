@@ -53,6 +53,15 @@ the WebAssembly ReXGlue loader and applies the title update locally. Extract
 that artifact and run `python3 serve.py` from it. Open
 http://127.0.0.1:8080 in a browser with Wasm64 and thread support.
 
+## GitHub Pages
+
+Set **Settings → Pages → Build and deployment → Source** to **GitHub Actions**.
+A successful Browser WebAssembly check on the `browser` branch deploys
+the local package loader to the repository's Pages site. Its service worker
+sets the isolation headers needed for WebAssembly threads on static hosting.
+The deployment contains the loader and runtime. Each visitor selects their
+own game and title update packages, which remain on their device.
+
 ## WebAssembly runtime work
 
 `runtime/guest_memory.cpp` implements a paged guest address space for the
