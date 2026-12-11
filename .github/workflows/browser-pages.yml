@@ -59,8 +59,10 @@ jobs:
       - name: Stage the static website
         run: |
           set -euo pipefail
-          mkdir pages
-          cp build/{index.html,installer.mjs,installer.wasm,pages-isolation.js,rexglue-boot.mjs,rexglue-boot.wasm,runtime-config.mjs,setup.mjs,worker.mjs,zip.mjs,zip-LICENSE.txt} pages/
+          mkdir -p pages/replay
+          cp build/{index.html,installer.mjs,installer.wasm,pages-isolation.js,runtime-config.mjs,setup.mjs,worker.mjs,zip.mjs,zip-LICENSE.txt} pages/
+          cp build/{setup.css,arena.webp,display-cyrillic.woff2,display-latin.woff2,font-OFL.txt,rexglue-boot-compat.mjs,rexglue-boot-compat.wasm} pages/
+          cp build/replay/{capture.mjs,capture_decoder.mjs,capture_decoder.wasm,draw.mjs,fixture.mjs,smoke.mjs} pages/replay/
       - uses: actions/upload-pages-artifact@v3
         with:
           path: pages
