@@ -608,7 +608,7 @@ function softenLights(pixels) {
 export function robotLights(files) {
   const models = []
   for (const {path, bytes} of files) {
-    const match = /^\/installed\/game\/pac\/ch(50|10[0-5])\.pac$/i.exec(path)
+    const match = /^\/installed\/game\/pac\/(?:ch\/)?ch(50|10[0-5])\.pac$/i.exec(path)
     if (!match || models.length >= 7) continue
     try {
       const diffuse = characterDDS(characterEntry(bytes,12),'color',2048)

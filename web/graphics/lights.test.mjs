@@ -27,7 +27,7 @@ function archive() {
     if (!i) view.setUint16(pos+184,0xf800,true)
     offset += size
   }
-  return {path:'/installed/game/pac/ch100.pac',bytes}
+  return {path:'/installed/game/pac/ch/ch100.pac',bytes}
 }
 
 test('emission follows the matching color atlas and stays local to the marked block', () => {
