@@ -83,6 +83,7 @@ if (typeof document === 'undefined') {
 } else {
   const status = document.querySelector('output')
   try {
+    if (new URLSearchParams(location.search).has('readback')) await (await import('./live-smoke.mjs')).checkLiveFrame()
     status.textContent = await run()
   } catch (error) {
     status.textContent = error.message

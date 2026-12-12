@@ -12,6 +12,20 @@ struct Vertex {
                   @location(2) color: vec4f) -> Vertex {
   return Vertex(vec4f(xy.x - 1.0, 1.0 - xy.y, 0.0, 1.0), uv, color);
 }
+@vertex fn mesh(@location(0) position: vec3f, @location(1) uv: vec2f,
+    @location(2) p0: vec4f, @location(3) p1: vec4f, @location(4) p2: vec4f,
+    @location(5) p3: vec4f, @location(6) w0: vec4f, @location(7) w1: vec4f,
+    @location(8) w2: vec4f) -> Vertex {
+  let v = vec4f(position, 1.0);
+  let world = vec4f(dot(w0,v), dot(w1,v), dot(w2,v), 1.0);
+  let clip = vec4f(dot(p0,world), dot(p1,world), dot(p2,world), dot(p3,world));
+  return Vertex(clip, uv.yx, vec4f(1.0));
+}
+@fragment fn surface(v: Vertex) -> @location(0) vec4f {
+  let texel = textureSample(image, linearSampler, v.uv);
+  if (texel.a < 0.1) { discard; }
+  return vec4f(texel.rgb, 1.0);
+}
 @fragment fn fragment(v: Vertex) -> @location(0) vec4f {
   return textureSample(image, linearSampler, v.uv) * v.color;
 }`
@@ -38,8 +52,30 @@ export async function attachLiveRenderer(module, canvas, status) {
     context.configure({ device, format, alphaMode: 'opaque' })
   }
   const program = device.createShaderModule({ code: shader })
+  const depth = device.createTexture({ size: [1280, 720], format: 'depth24plus',
+    usage: GPUTextureUsage.RENDER_ATTACHMENT }).createView()
+  const bindings = device.createBindGroupLayout({ entries: [
+    { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: {} },
+    { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
+  ] })
+  const layout = device.createPipelineLayout({ bindGroupLayouts: [bindings] })
+  const meshPipeline = await device.createRenderPipelineAsync({
+    layout,
+    vertex: { module: program, entryPoint: 'mesh', buffers: [
+      { arrayStride: 16, attributes: [
+        { shaderLocation: 0, offset: 0, format: 'float32x3' },
+        { shaderLocation: 1, offset: 12, format: 'float16x2' },
+      ] },
+      { arrayStride: 112, stepMode: 'instance', attributes: Array.from({ length: 7 },
+        (_, i) => ({ shaderLocation: i + 2, offset: i * 16, format: 'float32x4' })) },
+    ] },
+    fragment: { module: program, entryPoint: 'surface', targets: [{ format }] },
+    primitive: { topology: 'triangle-strip', stripIndexFormat: 'uint16' },
+    depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less-equal' },
+  })
   const pipeline = await device.createRenderPipelineAsync({
-    layout: 'auto',
+    layout,
+    depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'always' },
     vertex: { module: program, entryPoint: 'vertex', buffers: [{
       arrayStride: 32, attributes: [
         { shaderLocation: 0, offset: 0, format: 'float32x2' },
@@ -53,22 +89,24 @@ export async function attachLiveRenderer(module, canvas, status) {
     } }] },
   })
   const sampler = device.createSampler({ minFilter: 'linear', magFilter: 'linear' })
+  const wrap = device.createSampler({ minFilter: 'linear', magFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat' })
   const textures = new Map()
   let allocated = 0
-  function upload({ width, height, rgba }) {
+  function upload({ width, height, rgba }, filtering = sampler) {
     const texture = device.createTexture({ size: [width, height], format: 'rgba8unorm',
       usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
     device.queue.writeTexture({ texture }, rgba, { bytesPerRow: width * 4 }, [width, height])
     const group = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [
-      { binding: 0, resource: texture.createView() }, { binding: 1, resource: sampler },
+      { binding: 0, resource: texture.createView() }, { binding: 1, resource: filtering },
     ] })
     return { texture, group, size: rgba.byteLength }
   }
   const white = upload({ width: 1, height: 1, rgba: new Uint8Array([255, 255, 255, 255]) })
-  function material(view, start) {
+  function material(view, start, mesh = false) {
     const length = view.getUint32(start + 12, true)
     if (!length) return white.group
-    const key = view.getBigUint64(start + 16, true)
+    const hash = view.getBigUint64(start + 16, true)
+    const key = mesh ? ~hash : hash
     let item = textures.get(key)
     if (!item) {
       const address = view.getUint32(start + 8, true)
@@ -78,7 +116,7 @@ export async function attachLiveRenderer(module, canvas, status) {
       bytes.set(new Uint8Array(view.buffer, start + 24, 24), 8)
       header[8] = length
       bytes.set(new Uint8Array(view.buffer, address, length), 36)
-      item = upload(decoder.decode(bytes))
+      item = upload(decoder.decode(bytes), mesh ? wrap : sampler)
       allocated += item.size
     }
     textures.delete(key)
@@ -87,16 +125,23 @@ export async function attachLiveRenderer(module, canvas, status) {
   }
 
   let vertices = new Float32Array(4096)
+  // Native snapshots cap geometry at 8 MiB. Pack XYZ, half UV, matrices
+  // and padded uint16 indices into a single aligned upload per frame.
+  const storage = new ArrayBuffer(8 * 1024 * 1024)
+  const words = new Uint32Array(storage)
+  const shorts = new Uint16Array(storage)
+  const geometry = device.createBuffer({ size: storage.byteLength,
+    usage: GPUBufferUsage.VERTEX | GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST })
   let buffer
   let frame
   let closed = false
-  let presented = 0
+  let presented = 0, lastCount = 0, lastTime = performance.now()
   const order = [0, 1, 2, 0, 2, 3]
   async function render(start) {
     const count = module._rs_draw_count()
     const view = new DataView(module.HEAPU8.buffer)
     const batches = []
-    let used = 0
+    let used = 0, cursor = 0, meshes = 0
     for (let i = 0; i < count; ++i) {
       const record = start
       const size = view.getUint32(record, true)
@@ -105,6 +150,36 @@ export async function attachLiveRenderer(module, canvas, status) {
       const scaleY = view.getFloat32(record + 52, true)
       const data = record + 80
       start = data + stride * size
+      if (stride === 28 || stride === 32) {
+        const indexCount = view.getUint32(start, true)
+        const constants = start + 4
+        const indices = constants + 112
+        start = indices + Math.ceil(indexCount / 2) * 4
+        const matrix = cursor + size * 16
+        const ib = matrix + 112
+        const end = ib + start - indices
+        if (end > storage.byteLength) continue
+        let valid = true
+        for (let j = 0; j < indexCount; j++) {
+          const index = view.getUint16(indices + j * 2)
+          if (index >= size && index !== 65535) { valid = false; break }
+          shorts[ib / 2 + j] = index
+        }
+        if (!valid) continue
+        for (let j = 0; j < size; j++) {
+          const src = data + j * stride
+          const dst = cursor / 4 + j * 4
+          words[dst] = view.getUint32(src)
+          words[dst + 1] = view.getUint32(src + 4)
+          words[dst + 2] = view.getUint32(src + 8)
+          words[dst + 3] = view.getUint32(src + stride - 4)
+        }
+        for (let j = 0; j < 28; j++) words[matrix / 4 + j] = view.getUint32(constants + j * 4, true)
+        batches.push({ group: material(view, record, true), indexCount, vb: cursor, matrix, ib })
+        cursor = end
+        meshes++
+        continue
+      }
       if (![12, 20].includes(stride) || Math.abs(scaleX * 1280 - 2) > 0.01 ||
           Math.abs(scaleY * 720 - 2) > 0.01) continue
       const group = stride === 12 ? white.group : material(view, record)
@@ -129,7 +204,8 @@ export async function attachLiveRenderer(module, canvas, status) {
       }
       batches.push({ group, first, count: used / 8 - first })
     }
-    if (!used) return
+    if (!used && !cursor) return
+    if (cursor) device.queue.writeBuffer(geometry, 0, storage, 0, cursor)
     if (!buffer || buffer.size < used * 4) {
       buffer?.destroy()
       buffer = device.createBuffer({ size: vertices.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
@@ -138,12 +214,21 @@ export async function attachLiveRenderer(module, canvas, status) {
     const encoder = device.createCommandEncoder()
     const pass = encoder.beginRenderPass({ colorAttachments: [{
       view: (target ?? context.getCurrentTexture()).createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1],
-    }] })
-    pass.setPipeline(pipeline)
-    pass.setVertexBuffer(0, buffer)
+    }], depthStencilAttachment: { view: depth, depthClearValue: 1,
+      depthLoadOp: 'clear', depthStoreOp: 'discard' } })
     for (const batch of batches) {
       pass.setBindGroup(0, batch.group)
-      pass.draw(batch.count, 1, batch.first)
+      if (batch.indexCount) {
+        pass.setPipeline(meshPipeline)
+        pass.setVertexBuffer(0, geometry, batch.vb, batch.matrix - batch.vb)
+        pass.setVertexBuffer(1, geometry, batch.matrix, 112)
+        pass.setIndexBuffer(geometry, 'uint16', batch.ib, batch.indexCount * 2)
+        pass.drawIndexed(batch.indexCount)
+      } else {
+        pass.setPipeline(pipeline)
+        pass.setVertexBuffer(0, buffer)
+        pass.draw(batch.count, 1, batch.first)
+      }
     }
     pass.end()
     if (readback) encoder.copyTextureToBuffer({ texture: target },
@@ -162,7 +247,14 @@ export async function attachLiveRenderer(module, canvas, status) {
       textures.delete(key)
     }
     canvas.hidden = false
-    if (++presented % 30 === 1) status.textContent = `WebGPU · кадр ${presented} · викликів малювання ${batches.length} · текстур ${textures.size}`
+    const now = performance.now()
+    ++presented
+    if (presented === 1 || now - lastTime >= 1000) {
+      const rate = presented === 1 ? '…' : ((presented - lastCount) * 1000 / (now - lastTime)).toFixed(1)
+      status.textContent = `WebGPU · 720p · ${rate} FPS · кадр ${presented} · 3D ${meshes} · текстур ${textures.size}`
+      lastTime = now
+      lastCount = presented
+    }
   }
   function close() {
     closed = true

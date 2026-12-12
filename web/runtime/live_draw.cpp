@@ -14,6 +14,8 @@ struct Draw {
     uint32_t address, count, stride;
     std::array<uint32_t, 6> fetch;
     std::array<uint32_t, 8> constants;
+    unsigned indices = 0, indexCount = 0;
+    std::array<uint32_t, 28> matrix{};
 };
 struct Texture {
     std::array<uint32_t, 6> fetch;
@@ -55,7 +57,9 @@ unsigned snapshotTexture(const Draw& draw) {
     } else if (format == 6 || format == 15) {
         bytes = align(pitch) * align(height) * (format == 6 ? 4 : 2);
     } else return 0;
-    if (bytes > 32 * 1024 * 1024 - building.texture_bytes || bytes > 0x20000000 - phys) return 0;
+    // Leave 16 MiB for HUD textures when a scene has many materials.
+    const unsigned limit = (draw.indices ? 32 : 48) * 1024 * 1024;
+    if (bytes + building.texture_bytes > limit || bytes > 0x20000000 - phys) return 0;
     Texture texture{f, 0, std::vector<uint8_t>(bytes)};
     if (!memory->ReadBytes(0xA0000000u | phys, texture.data)) return 0;
     texture.hash = XXH64(texture.data.data(), bytes, XXH64(f.data(), 24, 0));
@@ -80,14 +84,18 @@ void PublishGuestFrame() {
     building.count = 0;
     building.textures.clear();
     building.texture_bytes = 0;
+    unsigned meshBytes = 0;
     for (const auto& draw : draws) {
         const auto start = building.words.size();
         const unsigned bytes = draw.count * draw.stride;
-        if (start + 20 + bytes / 4 > 1024 * 1024) break;
+        // Header, raw vertices, optional count + 7 float4 rows + BE16 indices.
+        const unsigned extra = draw.indices ? 1 + draw.matrix.size() + (draw.indexCount + 1) / 2 : 0;
+        if (draw.indices && meshBytes + bytes + extra * 4 > 8 * 1024 * 1024) continue;
+        if (start + 20 + extra + bytes / 4 > 3 * 1024 * 1024) break;
         auto& words = building.words;
         words.push_back(draw.count);
         words.push_back(draw.stride);
-        const unsigned id = draw.stride == 20 ? snapshotTexture(draw) : 0;
+        const unsigned id = draw.stride != 12 ? snapshotTexture(draw) : 0;
         if (draw.stride == 20 && !id) {
             words.resize(start);
             continue;
@@ -104,6 +112,18 @@ void PublishGuestFrame() {
         if (!memory->ReadBytes(draw.address, {dest, bytes})) {
             words.resize(start);
             continue;
+        }
+        if (draw.indices) {
+            words.push_back(draw.indexCount);
+            words.insert(words.end(), draw.matrix.begin(), draw.matrix.end());
+            const auto indexStart = words.size();
+            words.resize(start + 20 + bytes / 4 + extra);
+            auto* indices = reinterpret_cast<uint8_t*>(words.data() + indexStart);
+            if (!memory->ReadBytes(draw.indices, {indices, 2 * draw.indexCount})) {
+                words.resize(start);
+                continue;
+            }
+            meshBytes += bytes + extra * 4;
         }
         ++building.count;
     }
@@ -137,3 +157,54 @@ extern "C" EMSCRIPTEN_KEEPALIVE const uint32_t* rs_take_frame() {
     return reading.words.data();
 }
 extern "C" EMSCRIPTEN_KEEPALIVE unsigned rs_draw_count() { return reading.count; }
+
+namespace {
+struct Stream {
+    unsigned device, object, offset, stride;
+};
+thread_local Stream stream{};
+}
+
+extern "C" REX_FUNC(sub_82253260) {
+    if (ctx.r4.u32 == 0)
+        stream = {ctx.r3.u32, ctx.r5.u32, ctx.r6.u32, ctx.r7.u32};
+    __imp__sub_82253260(ctx, base);
+}
+
+// Capture stream zero for 16-bit indexed triangle strips. Other vertex
+// declarations and non-zero base vertices require their own fetch rules.
+extern "C" REX_FUNC(sub_822570D0) {
+    const unsigned device = ctx.r3.u32, primitive = ctx.r4.u32;
+    const unsigned first = ctx.r6.u32, count = ctx.r7.u32, vertex = ctx.r5.u32;
+    __imp__sub_822570D0(ctx, base);
+    const auto [owner, vb, offset, stride] = stream;
+    if (!device || owner != device || !vb || primitive != 6 || vertex ||
+        count < 3 || count > 65535 || first > 65535 ||
+        (stride != 32 && stride != 28)) return;
+    auto& guest = realsteel::web::CodegenMemory(base);
+    uint32_t indexBytes, ib, flags, indices, vertices, size;
+    if (!guest.Load(device + 12812, ib) || !ib || !guest.Load(ib, flags) ||
+        (flags >> 31) || !guest.Load(ib + 28, indexBytes) ||
+        2 * (first + count) > indexBytes || !guest.Load(ib + 24, indices) || !indices ||
+        !guest.Load(vb + 24, vertices) || (vertices & 3) != 3 ||
+        !guest.Load(vb + 28, size)) return;
+    size &= 0x03fffffc;
+    vertices &= ~3u;
+    if (offset >= size || !vertices || vertices > UINT32_MAX - size ||
+        indices > UINT32_MAX - 2 * (first + count)) return;
+    const unsigned vertexCount = (size - offset) / stride;
+    if (!vertexCount || vertexCount > 65535) return;
+    Draw draw{vertices + offset, vertexCount, stride, {}, {}};
+    draw.indices = indices + 2 * first;
+    draw.indexCount = count;
+    for (unsigned i = 0; i < draw.fetch.size(); ++i)
+        if (!guest.Load(device + 1152 + 4 * i, draw.fetch[i])) return;
+    // The rigid draws use c54..57 for view-projection and c74..76 for world.
+    for (unsigned i = 0; i < draw.matrix.size(); ++i) {
+        const unsigned word = i < 16 ? 54 * 4 + i : 74 * 4 + (i - 16);
+        if (!guest.Load(device + 1920 + 4 * word, draw.matrix[i])) return;
+    }
+    std::lock_guard lock(frame_mutex);
+    memory = &guest;
+    if (draws.size() < 2048) draws.push_back(draw);
+}

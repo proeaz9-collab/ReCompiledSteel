@@ -12,5 +12,5 @@ mkdir -p -- "$output_dir"
     -I "$root/tools/replayer" "$root/tools/replayer/texture_decode.cpp" "$script_dir/texture_decoder.cpp" \
     -o "$output_dir/texture_decoder.mjs"
 
-cp -- "$script_dir/"{load-texture.mjs,presenter.mjs,smoke.html,smoke.mjs,fixture.mjs} "$output_dir/"
+cp -- "$script_dir/"{load-texture.mjs,presenter.mjs,smoke.html,smoke.mjs,fixture.mjs,live.mjs,live-smoke.mjs} "$output_dir/"
 node "$output_dir/smoke.mjs"

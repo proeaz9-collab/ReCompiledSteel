@@ -2,7 +2,7 @@
 
 A two-player browser lobby. Enter a nickname, make a room, and share its invite link. Your friend can join with a nickname through the link or by typing the room code. The room stays open while at least one player is connected.
 
-This package covers room discovery and membership. The game runtime, rendering, input synchronization, and fights still require a browser port. These rooms are independent of the native UDP lobby.
+This package covers room discovery and membership. The private browser runtime runs separately. Room membership does not synchronize gameplay. These rooms are independent of the native UDP lobby.
 
 ## Run
 
@@ -132,10 +132,13 @@ The private Wasm module contains translated guest functions. Keep it outside
 the repository and Pages. The browser mounts the extracted files in memory,
 runs the guest entry point and reports swap calls and controller polls.
 The GPU service handles guest synchronization. The live WebGPU path
-draws solid and textured screen-space quads at 1280×720. It covers the
-title screen and menu overlays. Indexed 3D geometry, lighting and scene
-render targets still need a live renderer. Swap counts measure requests
-to present, not rendered frames. For software adapters that fail to
+renders screen-space quads and indexed triangle strips at 1280×720.
+The initial 3D path reads stream zero (28 or 32 bytes per vertex), 16-bit
+indices, c54–57 and c74–76 from the guest, and uses a simple textured
+shader with a depth attachment. The title screen, arena and menus are
+visible. Skinned meshes, lighting, transparent effects and multiple render
+targets still require work. The status shows browser frames submitted per
+second. Guest swap requests are counted separately. For software adapters that fail to
 present a WebGPU canvas, open http://127.0.0.1:8080/?readback to copy
 the offscreen WebGPU result through a 2D canvas. Stop the session with the stop button.
 Keyboard controls are arrows, Enter, Escape, Z/X/A/S and Q/E. A standard
@@ -200,6 +203,12 @@ frames with padded rows and a change in resolution. GitHub Actions
 publishes the same build as `browser-sdl-webgpu-smoke-test`.
 
 ## WebGPU presentation
+
+After running `graphics/build-smoke-test.sh`, serve its output and open
+`smoke.html?readback` to include a synthetic live-frame test. It checks
+the orientation and depth of two overlapping strips, skips an invalid
+index and verifies that a screen-space quad still appears above them.
+
 
 The browser build reuses the C++ Xenos texture decoder from the native
 replayer. `graphics/presenter.mjs` uploads decoded RGBA textures and presents

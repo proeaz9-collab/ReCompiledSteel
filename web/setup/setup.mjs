@@ -19,7 +19,7 @@ if (includesGuest) {
   canvas.setAttribute('aria-label', 'Кадр гри')
   openScreen.textContent = 'На весь екран'
   openScreen.hidden = false
-  screen.querySelector('p').textContent = 'Експериментальний рендеринг 2D. Стрілки, Enter, Esc, Z/X/A/S, Q/E або стандартний геймпад.'
+  screen.querySelector('p').textContent = 'Експериментальний рендеринг 3D. Стрілки, Enter, Esc, Z/X/A/S, Q/E або стандартний геймпад.'
   button.textContent = 'Запустити діагностику'
 }
 
