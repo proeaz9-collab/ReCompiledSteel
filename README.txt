@@ -76,7 +76,11 @@ Game logic and animation run outside that measurement. Auto avoids reducing
 resolution when most polls wait for the game and the renderer finishes fast.
 Черга WebGPU measures time until
 the completion callback or readback, including browser scheduling.
-Без кадру гри counts the share of polls with no ready guest frame.
+Порожніх опитувань counts display polls with no ready guest frame.
+On supported 2P builds, VdSwap/с counts swap requests per second, including
+requests that produce no new image. Ранніх кадрів counts frames taken after
+an empty poll when the worker woke the renderer before the next refresh.
+Those frames already count towards FPS.
 Черга повна counts polls skipped because two frames were still in flight.
 These percentages describe polling attempts, not GPU utilization.
 If the canvas stays black, try adding ?readback to the launcher URL.

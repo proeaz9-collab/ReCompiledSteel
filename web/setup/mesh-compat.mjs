@@ -259,7 +259,13 @@ async function meshRuntime(blob, crowd = true) {
       ...readSwap,0x24,35,0x0c,5, // same exit as original br 4 outside if
     0x0b,
   ]
-  edit(107715,4,leb(25854655 + musicThrottle.length + notify.length + growth + publishGrowth + pages.length + lookup.length + remember.length + extra))
+  // The SDK rounds the remaining WaitMultiple timeout down to whole
+  // milliseconds. In the last millisecond it repeatedly locks all handles
+  // and crosses into JS to read the clock. Keep the existing timeout check
+  // and sleep for min(deadline - now, 1 ms) in nanoseconds after unlock.
+  const sleepNs = finiteWaitNs()
+  const waitGrowth = sleepNs.length - 16
+  edit(107715,4,leb(25854655 + waitGrowth + musicThrottle.length + notify.length + growth + publishGrowth + pages.length + lookup.length + remember.length + extra))
   edit(107719,3,leb(30393+types.length))
   edit(0x22662,1,leb(79 + notify.length))
   edit(0x2267c,0,notify)
@@ -287,6 +293,9 @@ async function meshRuntime(blob, crowd = true) {
     src.set(fast,base)
     src.fill(1,base+fast.length,base+length)
   }
+  edit(0x1522e9e,2,leb(1835 + waitGrowth))
+  edit(0x15234f6,12,[])
+  edit(0x152350d,4,sleepNs)
   // Skip only the repeated low-core warning in the 2P thread scheduler.
   // Leave the scheduling logic and other diagnostics intact.
   edit(0x1591631,2,[0x0c,0])
@@ -299,4 +308,14 @@ async function meshRuntime(blob, crowd = true) {
   edit(0x16d6213,0,musicThrottle)
   edit(25962374,0,helper)
   return new Blob([...parts,src.subarray(from)],{type:'application/wasm'})
+}
+
+// WaitMultiple checks now < deadline before this expression.
+function finiteWaitNs() {
+  const millisecond = [0x42,0xc0,0x84,0x3d] // i64.const 1000000
+  return [
+    0x20,13,0x20,15,0x7d,0x22,15, // remaining = deadline - now
+    ...millisecond,
+    0x20,15,...millisecond,0x53,0x1b, // select the shorter duration
+  ]
 }

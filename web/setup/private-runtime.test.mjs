@@ -134,3 +134,21 @@ test(
     }
   },
 )
+
+test('finite worker sleeps keep sub-millisecond precision and the 1 ms cap', async () => {
+  const source = await readFile(new URL('./mesh-compat.mjs', import.meta.url), 'utf8')
+  const sleep = vm.runInNewContext(source + '\nfiniteWaitNs')()
+  // Evaluate the same instruction sequence with deadline and now in
+  // locals 13 and 15, mirroring the original SDK's WaitMultiple.
+  const body = [1, 14, 126, 32, 0, 33, 13, 32, 1, 33, 15, ...sleep, 11]
+  const { instance } = await WebAssembly.instantiate(Uint8Array.from([
+    0, 97, 115, 109, 1, 0, 0, 0,
+    1, 7, 1, 96, 2, 126, 126, 1, 126,
+    3, 2, 1, 0,
+    7, 5, 1, 1, 110, 0, 0,
+    10, body.length + 2, 1, body.length, ...body,
+  ]))
+  const now = 123456789012345n
+  for (const delta of [1n, 500000n, 999999n, 1000000n, 99999999n])
+    assert.equal(instance.exports.n(now + delta, now), delta > 1000000n ? 1000000n : delta)
+})

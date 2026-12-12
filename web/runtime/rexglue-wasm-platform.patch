@@ -478,7 +478,24 @@ index 9ac8d15..a55f8a4 100644
  #else
    return static_cast<uint32_t>(syscall(SYS_gettid));
  #endif
-@@ -639,7 +647,7 @@ class PosixCondition<Thread> : public PosixConditionBase {
+@@ -414,10 +422,16 @@ class PosixConditionBase {
+       if (timeout == std::chrono::milliseconds::max()) {
+         std::this_thread::sleep_for(std::chrono::milliseconds(1));
+       } else {
++#if REX_PLATFORM_WEB
++        // Do not spin through the JS clock and all handle locks on a fractional millisecond.
++        auto remaining = std::chrono::duration_cast<std::chrono::nanoseconds>(end_time - now);
++        auto sleep_time = std::min(remaining, std::chrono::nanoseconds(1000000));
++#else
+         auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(end_time - now);
+         auto sleep_time = std::min(remaining, std::chrono::milliseconds(1));
++#endif
+         std::this_thread::sleep_for(sleep_time);
+       }
+     }
+   }
+
+@@ -639,7 +653,7 @@ class PosixCondition<Thread> : public PosixConditionBase {
          suspend_count_(0) {
  #if defined(__APPLE__)
      suspend_sem_ = RexCreateAnonymousSemaphore();
