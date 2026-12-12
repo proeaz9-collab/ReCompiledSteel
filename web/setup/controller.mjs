@@ -19,7 +19,7 @@ export function attachController(module, panel) {
   const pads = [module._rs_update_pad, module._rs_update_pad2].filter(Boolean).map((write, player) => {
     const group = document.createElement('div')
     const label = document.createElement('p')
-    label.textContent = player ? 'P2 · I/J/K/L · P (Start) · V/B/N/M · U/O · Y/H' : 'P1 · Стрілки · Enter (Start) · Z/X/A/S · Q/E · W/R'
+    label.textContent = module.remote ? 'P2 · Стрілки · Enter (Start) · Z/X/A/S · Q/E · W/R' : player ? 'P2 · I/J/K/L · P (Start) · V/B/N/M · U/O · Y/H' : 'P1 · Стрілки · Enter (Start) · Z/X/A/S · Q/E · W/R'
     const controls = document.createElement('div')
     controls.className = 'controller'
     controls.setAttribute('role', 'group')
@@ -47,7 +47,8 @@ export function attachController(module, panel) {
   })
   panel.append(stats)
   listen(window, 'keydown', event => {
-    if (event.target.closest?.('input, textarea, [contenteditable], #lobby')) return
+    if (event.target.closest?.('input, textarea, [contenteditable]') ||
+        (!module.remote && event.target.closest?.('#lobby'))) return
     if (!pads.some((_, i) => keys[i][event.code]) || event.metaKey || event.ctrlKey || event.altKey) return
     event.preventDefault()
     pressed.add(event.code)
@@ -94,7 +95,7 @@ export function attachController(module, panel) {
     frame = requestAnimationFrame(poll)
   }
   poll()
-  const timer = setInterval(() => {
+  const timer = module._rs_pad_polls && setInterval(() => {
     stats.textContent = 'Запитів гри до контролера — ' + module._rs_pad_polls()
   }, 500)
   return () => {

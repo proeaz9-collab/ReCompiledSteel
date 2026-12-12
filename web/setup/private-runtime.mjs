@@ -47,8 +47,7 @@ async function openRuntime(verified) {
     ])
     return {
       guest, release,
-      controller: await script('controller.mjs'),
-      live: await script('live.mjs', [['./load-texture.mjs', loader]]),
+      loader,
       options: { mainScriptUrlOrBlob: guest, locateFile: () => url(binary) },
     }
   } catch (error) {

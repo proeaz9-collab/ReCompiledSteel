@@ -32,7 +32,11 @@
       <div id="room" hidden>
         <h2 id="room-title">Кімната <span id="display-code"></span></h2>
         <ul id="players" aria-label="Гравці"></ul>
+        <p>Після готовності обох гравців власник може передати відео гри й керування P2 через WebRTC. Пряме з’єднання може розкрити IP-адресу другу. У режимі через сервер він отримує відео та команди P2.</p>
         <button id="ready" type="button" disabled>Я готовий</button>
+        <label id="relay-option" hidden><input type="checkbox" id="relay"> Через сервер лобі, якщо WebRTC не працює · 540p, до 24 кадрів/с</label>
+        <button id="share-game" type="button" hidden>Почати спільну гру</button>
+        <div id="remote" hidden><video autoplay muted playsinline></video><canvas hidden width="960" height="540"></canvas><div id="remote-pad"></div></div>
         <label for="invite">Посилання для друга</label>
         <input id="invite" readonly>
         <div class="actions">
@@ -43,7 +47,7 @@
       <p id="status" role="status"></p>
       <!-- lobby-end -->
     </section>
-    <p class="footnote">Кімната синхронізує готовність гравців. Мережевий бій ще в розробці.</p>
+    <p class="footnote">Для спільної гри власник створює кімнату в лаунчері зі збіркою 2P. Друг відкриває посилання та натискає Start на екрані вибору робота.</p>
   </main>
 </body>
 </html>

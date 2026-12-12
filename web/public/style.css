@@ -48,3 +48,9 @@ button:disabled { opacity: .48; cursor: default; }
 #status { margin: 1rem 0 0; }
 #status:empty { display: none; }
 .footnote { font-size: .88rem; }
+#remote video { width:100%; background:black; aspect-ratio:16/9 }
+#remote-pad .controller { display:grid; grid-template-columns:repeat(4,1fr); gap:5px }
+#remote-pad button { touch-action:none; user-select:none; -webkit-user-select:none; padding:.25rem }
+main:has(#remote:not([hidden])) { max-width: 70rem; width:100% }
+#remote canvas { width:100%; height:auto }
+#relay { width:1.2rem; min-height:1.2rem; height:1.2rem; vertical-align:middle }

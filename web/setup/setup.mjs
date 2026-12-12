@@ -66,12 +66,13 @@ async function startGuest(files) {
     if (!event.persisted) runtime.release()
   })
   const { default: boot } = await import(runtime?.guest ?? './guest.mjs')
-  const { attachController } = await import(runtime?.controller ?? './controller.mjs')
+
   let detach
   let closeRenderer
   let stopped = false
   const stop = message => {
     stopped = true
+    window.dispatchEvent(new Event('game-stop'))
     detach?.()
     closeRenderer?.()
     openScreen.disabled = true
@@ -102,17 +103,40 @@ async function startGuest(files) {
     onExit: status => stop('Гостьовий потік завершено з кодом ' + status),
   })
   if (!stopped) {
-    detach = attachController(module, screen)
+    let remote = false
+    let local = [0, 0, 0, 0, 0, 0, 0]
+    const second = module._rs_update_pad2
+    detach = attachController({
+      _rs_pad_polls: module._rs_pad_polls, _rs_update_pad: module._rs_update_pad,
+      _rs_update_pad2: second && ((...state) => {
+        local = state
+        if (!remote) second(...state)
+      }),
+    }, screen)
     button.textContent = 'Зупинити'
     button.type = 'button'
     button.disabled = false
     button.onclick = () => location.reload()
     try {
       screenStatus.textContent = 'Очікування викликів малювання…'
-      const { attachLiveRenderer } = await import(runtime?.live ?? './live.mjs')
-      closeRenderer = await attachLiveRenderer(module, canvas, screenStatus)
+      let frameListener
+      closeRenderer = await attachLiveRenderer(module, canvas, screenStatus, () => frameListener?.(), runtime?.loader)
       if (stopped) closeRenderer()
-      else openScreen.disabled = false
+      else {
+        openScreen.disabled = false
+        if (second) window.dispatchEvent(new CustomEvent('game-start', { detail: {
+          canvas, write: second,
+          onFrame(callback) {
+            frameListener = callback
+            return () => { frameListener = undefined }
+          },
+          reserve(value) {
+            remote = value
+            if (remote) second(0, 0, 0, 0, 0, 0, 0)
+            else second(...local)
+          },
+        } }))
+      }
     } catch (error) {
       screenStatus.textContent = 'Помилка рендерингу. ' + error.message
     }

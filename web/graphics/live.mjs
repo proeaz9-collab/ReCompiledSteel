@@ -1,5 +1,3 @@
-import { createTextureDecoder } from './load-texture.mjs'
-
 const shader = `
 struct Vertex {
   @builtin(position) position: vec4f,
@@ -30,7 +28,8 @@ struct Vertex {
   return textureSample(image, linearSampler, v.uv) * v.color;
 }`
 
-export async function attachLiveRenderer(module, canvas, status) {
+export async function attachLiveRenderer(module, canvas, status, onFrame, loader = './load-texture.mjs') {
+  const { createTextureDecoder } = await import(loader)
   const adapter = await navigator.gpu?.requestAdapter()
   if (!adapter) throw new Error('WebGPU недоступний')
   const decoder = await createTextureDecoder()
@@ -183,7 +182,10 @@ export async function attachLiveRenderer(module, canvas, status) {
       if (![12, 20].includes(stride) || Math.abs(scaleX * 1280 - 2) > 0.01 ||
           Math.abs(scaleY * 720 - 2) > 0.01) continue
       const group = stride === 12 ? white.group : material(view, record)
-      const color = Array.from({ length: 4 }, (_, j) => view.getFloat32(record + 64 + j * 4, true))
+      const red = view.getFloat32(record + 64, true)
+      const green = view.getFloat32(record + 68, true)
+      const blue = view.getFloat32(record + 72, true)
+      const alpha = view.getFloat32(record + 76, true)
       const required = used + size * 12
       if (required > vertices.length) {
         const larger = new Float32Array(Math.max(required, vertices.length * 2))
@@ -198,35 +200,47 @@ export async function attachLiveRenderer(module, canvas, status) {
           vertices[used++] = view.getFloat32(offset + 4) * scaleY
           vertices[used++] = stride === 20 ? view.getFloat32(offset + 12) : 0
           vertices[used++] = stride === 20 ? view.getFloat32(offset + 16) : 0
-          vertices.set(color, used)
-          used += 4
+          vertices[used++] = red
+          vertices[used++] = green
+          vertices[used++] = blue
+          vertices[used++] = alpha
         }
       }
-      batches.push({ group, first, count: used / 8 - first })
+      // Only adjacent HUD draws can merge without changing transparency order.
+      const previous = batches.at(-1)
+      if (previous?.group === group && previous.first !== undefined) previous.count += used / 8 - first
+      else batches.push({ group, first, count: used / 8 - first })
     }
     if (!used && !cursor) return
     if (cursor) device.queue.writeBuffer(geometry, 0, storage, 0, cursor)
-    if (!buffer || buffer.size < used * 4) {
+    if (used && (!buffer || buffer.size < used * 4)) {
       buffer?.destroy()
       buffer = device.createBuffer({ size: vertices.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
     }
-    device.queue.writeBuffer(buffer, 0, vertices.subarray(0, used))
+    if (used) device.queue.writeBuffer(buffer, 0, vertices, 0, used)
     const encoder = device.createCommandEncoder()
     const pass = encoder.beginRenderPass({ colorAttachments: [{
       view: (target ?? context.getCurrentTexture()).createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1],
     }], depthStencilAttachment: { view: depth, depthClearValue: 1,
       depthLoadOp: 'clear', depthStoreOp: 'discard' } })
+    let activePipeline, activeGroup
     for (const batch of batches) {
-      pass.setBindGroup(0, batch.group)
+      const nextPipeline = batch.indexCount ? meshPipeline : pipeline
+      if (activePipeline !== nextPipeline) {
+        pass.setPipeline(nextPipeline)
+        activePipeline = nextPipeline
+        if (!batch.indexCount) pass.setVertexBuffer(0, buffer)
+      }
+      if (activeGroup !== batch.group) {
+        pass.setBindGroup(0, batch.group)
+        activeGroup = batch.group
+      }
       if (batch.indexCount) {
-        pass.setPipeline(meshPipeline)
         pass.setVertexBuffer(0, geometry, batch.vb, batch.matrix - batch.vb)
         pass.setVertexBuffer(1, geometry, batch.matrix, 112)
         pass.setIndexBuffer(geometry, 'uint16', batch.ib, batch.indexCount * 2)
         pass.drawIndexed(batch.indexCount)
       } else {
-        pass.setPipeline(pipeline)
-        pass.setVertexBuffer(0, buffer)
         pass.draw(batch.count, 1, batch.first)
       }
     }
@@ -246,6 +260,7 @@ export async function attachLiveRenderer(module, canvas, status) {
       allocated -= item.size
       textures.delete(key)
     }
+    onFrame?.()
     canvas.hidden = false
     const now = performance.now()
     ++presented

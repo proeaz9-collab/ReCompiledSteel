@@ -2,7 +2,7 @@
 
 A two-player browser lobby. Enter a nickname, make a room, and share its invite link. Your friend can join with a nickname through the link or by typing the room code. The room stays open while at least one player is connected.
 
-This package covers room discovery and membership. The private browser runtime runs separately. Room membership does not synchronize gameplay. These rooms are independent of the native UDP lobby.
+The 2P launcher can host a single game and stream the rendered canvas to the second player. These rooms are independent of the native UDP lobby.
 
 ## Run
 
@@ -325,7 +325,23 @@ private launcher directory publicly. Set LOBBY_ORIGINS to a comma-separated
 list of exact additional launcher origins, e.g. `http://127.0.0.1:8080,https://proeaz9-collab.github.io`.
 Enter the lobby's HTTPS origin in the launcher. Invites point to the standalone
 lobby. Both players can mark themselves ready. Leaving resets readiness.
-No packages or gameplay inputs are transmitted through the lobby.
+### Remote play (experimental)
+
+Use an updated lobby server and launcher. The host imports their own game, TU3
+and verified 2P archive, starts Play, creates a room and sends the link. The
+guest needs only the link and a nickname. Both press **Я готовий**. The host
+presses **Почати спільну гру**. Select Match Modes → Multiplayer on the host,
+then press Start on the guest at robot selection. Guest keyboard mappings are
+the P1 keys below, routed to P2. Leaving or cancelling readiness ends sharing.
+
+WebRTC uses a direct video track (up to 60 fps) and an ordered data channel.
+It uses Google STUN, with no TURN service. If direct connections fail, stop
+sharing and select **Через сервер лобі** before restarting. This sends JPEG
+frames (960×540, at most 24 fps) and P2 input via the lobby. Use only a trusted
+HTTPS server and trusted friends. The relay operator can see frames and inputs.
+Neither mode transfers packages or audio. A single host simulation avoids
+divergent matches. Performance depends on the host, encoder and network.
+GitHub Pages alone cannot host the Node service.
 
 ### Two local players
 

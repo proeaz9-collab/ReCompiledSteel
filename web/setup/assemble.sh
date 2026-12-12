@@ -12,8 +12,12 @@ awk '/<!-- lobby -->/{while ((getline line < file) > 0) {
 {
   cat "$dir/private-runtime.mjs"
   cat "$dir/setup.mjs"
+  printf '\n'
+  cat "$dir/controller.mjs"
+  cat "$dir/../graphics/live.mjs"
   printf '\n{\n'
-  cat "$dir/../public/lobby.js"
+  sed '/^import { attachController }/d' "$dir/../public/lobby.js"
   printf '\n}\n'
+
 } > "$out/setup.mjs"
 cp "$dir/setup.css" "$out/"

@@ -108,3 +108,6 @@ footer { padding:28px 0 }
 #diagnostic { accent-color:var(--accent); width:18px; height:18px }
 
 .controller button:nth-last-child(-n+2) { grid-column:span 2 }
+#remote video { width:100%; aspect-ratio:16/9 }
+#remote canvas { width:100%; height:auto }
+#relay { width:1.2rem; min-height:1.2rem; height:1.2rem; vertical-align:middle }

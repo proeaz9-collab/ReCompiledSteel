@@ -14,6 +14,8 @@ mkdir -p -- "$bundle/lobby/public"
 "$web_dir/setup/build.sh" "$bundle/diagnostics/setup"
 "$web_dir/graphics/replay/build-smoke-test.sh" "$bundle/diagnostics/replay"
 
+mkdir -p "$bundle/lobby/setup"
+cp "$web_dir/setup/controller.mjs" "$bundle/lobby/setup/"
 cp -- "$web_dir/"{package.json,package-lock.json,server.mjs} "$bundle/lobby/"
 cp -- "$web_dir/public/"{index.html,lobby.js,style.css} "$bundle/lobby/public/"
 cp -- "$web_dir/../LICENSE" "$bundle/"

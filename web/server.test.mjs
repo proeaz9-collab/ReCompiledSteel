@@ -42,10 +42,32 @@ test('two nicknames can share an invite and a third player cannot join', async (
     assert.deepEqual(await joined, { type: 'room', code, nickname: 'Нойзі', players: ['Атом', 'Нойзі'], ready: [] })
     assert.deepEqual(await hostUpdate, { type: 'room', code, nickname: 'Атом', players: ['Атом', 'Нойзі'], ready: [] })
 
+    const premature = receive(host)
+    send(host, { type: 'signal', kind: 'relay', data: '' })
+    assert.equal((await premature).type, 'error')
     for (const [client, ready, expected] of [[host, true, ['Атом']], [guest, true, ['Атом', 'Нойзі']], [guest, false, ['Атом']]]) {
       const states = Promise.all([receive(host), receive(guest)])
       send(client, { type: 'ready', ready })
       for (const state of await states) assert.deepEqual(state.ready, expected)
+      if (expected.length !== 2) continue
+      const invalid = receive(guest)
+      send(guest, { type: 'signal', kind: 'offer', data: 'invalid' })
+      assert.equal((await invalid).type, 'error')
+      for (const [sender, receiver, kind] of [[host, guest, 'offer'], [guest, host, 'answer'],
+        [host, guest, 'ice'], [host, guest, 'stop'], [host, guest, 'relay']]) {
+        const forwarded = receive(receiver)
+        const packet = { type: 'signal', kind, data: kind === 'offer' ? 'x'.repeat(6000) : '' }
+        send(sender, packet)
+        assert.deepEqual(await forwarded, packet)
+      }
+      const image = Buffer.from([255, 216, 255, 217])
+      const frame = once(guest, 'message')
+      host.send(image)
+      assert.deepEqual(await frame, [image, true])
+      const state = receive(host)
+      const pad = { type: 'pad', data: '[4096,0,0,0,0,0,0]' }
+      send(guest, pad)
+      assert.deepEqual(await state, pad)
     }
 
     const rejected = receive(third)

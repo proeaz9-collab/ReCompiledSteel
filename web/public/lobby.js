@@ -1,3 +1,4 @@
+import { attachController } from './controller.mjs'
 const endpoint = document.querySelector('#endpoint')
 const ready = document.querySelector('#ready')
 let isReady = false
@@ -39,6 +40,7 @@ roomCode.addEventListener('input', () => {
 updateActions()
 
 function showEntry() {
+  resetMatch()
   form.hidden = false
   room.hidden = true
   paired = false
@@ -47,6 +49,7 @@ function showEntry() {
 }
 
 function showRoom(result) {
+  updateMatch(result)
   form.hidden = true
   room.hidden = false
   roomCode.value = result.code
@@ -90,8 +93,12 @@ function connect(request) {
   client.addEventListener('open', () => client.send(JSON.stringify(request)), { once: true })
   client.addEventListener('message', event => {
     clearTimeout(timer)
+    if (socket !== client) return
+    if (event.data instanceof Blob) return displayRelayFrame(event.data)
     let result
     try { result = JSON.parse(event.data) } catch { client.close(); return }
+    if (result?.type === 'pad' && session?.relay && session.host) return session.channel.onmessage(result)
+    if (result?.type === 'signal') return receiveSignal(result)
     if (!['room', 'left', 'error'].includes(result?.type)) { client.close(); return }
     if (result.type === 'room' && (!codeFormat.test(result.code) || !Array.isArray(result.players) || !Array.isArray(result.ready))) {
       client.close()
@@ -154,3 +161,215 @@ document.querySelector('#copy').addEventListener('click', async () => {
     message('Скопіюй виділене посилання.')
   }
 })
+
+const relay = document.querySelector('#relay')
+const relayScreen = document.querySelector('#remote canvas')
+const share = document.querySelector('#share-game')
+const remotePanel = document.querySelector('#remote')
+const video = remotePanel.querySelector('video')
+let game, session, host = false, both = false
+function refreshShare() {
+  share.hidden = !(host && game && both)
+  relay.parentElement.hidden = share.hidden || !!session
+  share.textContent = session ? 'Зупинити передачу' : 'Почати спільну гру'
+}
+function updateMatch(result) {
+  host = result.players[0] === result.nickname
+  both = result.ready.length === 2
+  if (!both) finish()
+  refreshShare()
+}
+function resetMatch() {
+  both = false
+  finish()
+}
+window.addEventListener('game-start', event => { game = event.detail; refreshShare() })
+window.addEventListener('game-stop', () => { finish(true); game = undefined; refreshShare() })
+window.addEventListener('pagehide', () => finish(true))
+
+function signal(kind, data = '') {
+  if (both && socket?.readyState === WebSocket.OPEN)
+    socket.send(JSON.stringify({ type: 'signal', kind, data }))
+}
+function finish(notify = false) {
+  if (!session) return
+  const old = session
+  session = undefined
+  if (notify) signal('stop')
+  clearTimeout(old.timeout)
+  clearInterval(old.heartbeat)
+  old.detach?.()
+  old.stream?.getTracks().forEach(track => track.stop())
+  old.pc?.close()
+  old.unsubscribe?.()
+  if (old.host) game?.reserve(false)
+  remotePanel.hidden = true
+  video.srcObject = null
+  refreshShare()
+  message('Спільну гру завершено.')
+}
+function failed(current) {
+  if (current !== session) return
+  finish(true)
+  message('Не вдалося з’єднатися через WebRTC. Перевір мережу й повтори спробу.')
+}
+function peer() {
+  const pc = new RTCPeerConnection({ iceServers: [
+    { urls: 'stun:stun.l.google.com:19302' },
+  ] })
+  const current = session = { pc, host, pending: [], chain: Promise.resolve() }
+  current.timeout = setTimeout(() => failed(current), 25000)
+  pc.onconnectionstatechange = () => {
+    if (session !== current) return
+    if (pc.connectionState === 'failed') failed(current)
+  }
+  pc.onicecandidate = ({ candidate }) => {
+    if (session !== current || !candidate) return
+    const data = JSON.stringify(candidate)
+    if (current.pending) current.pending.push(data)
+    else signal('ice', data)
+  }
+  message('З’єднання з другом…')
+  refreshShare()
+  return current
+}
+async function describe(current) {
+  await current.pc.setLocalDescription()
+  if (session !== current) return
+  const { type, sdp } = current.pc.localDescription
+  signal(type, sdp)
+  for (const data of current.pending) signal('ice', data)
+  current.pending = null
+}
+function wire(current, channel) {
+  const live = () => session === current
+  channel.onclose = () => { if (live()) finish(true) }
+  channel.onopen = () => {
+    if (!live()) return
+    clearTimeout(current.timeout)
+    message('З’єднано · Match Modes → Multiplayer → Start на P2')
+    if (current.host) {
+      game.reserve(true)
+      let last = 0
+      channel.onmessage = ({ data }) => {
+        if (!live() || typeof data !== 'string' || data.length > 80) return
+        let pad
+        try { pad = JSON.parse(data) } catch { return }
+        if (!Array.isArray(pad) || pad.length !== 7 || !pad.every((v, i) =>
+          Number.isInteger(v) && (i < 3 ? v >= 0 && v <= (i ? 255 : 65535) : v >= -32768 && v <= 32767))) return
+        last = performance.now()
+        game.write(...pad)
+      }
+      current.heartbeat = setInterval(() => {
+        if (last && performance.now() - last > 1000) {
+          game.write(0, 0, 0, 0, 0, 0, 0)
+          last = 0
+        }
+      }, 250)
+    } else {
+      video.hidden = !!current.relay
+      relayScreen.hidden = !current.relay
+      remotePanel.hidden = false
+      let state
+      const sendPad = () => {
+        if (state && channel.readyState === 'open' && channel.bufferedAmount < 4096) channel.send(state)
+      }
+      current.detach = attachController({ remote: true, _rs_update_pad(...pad) {
+        state = JSON.stringify(pad)
+        sendPad()
+      } }, document.querySelector('#remote-pad'))
+      current.heartbeat = setInterval(sendPad, 250)
+      remotePanel.scrollIntoView()
+    }
+  }
+}
+
+share.addEventListener('click', async () => {
+  if (session) return finish(true)
+  if (!host || !both || !game) return
+  if (relay.checked) return startRelay()
+  if (!game.canvas.captureStream || !window.RTCPeerConnection) return message('Браузер не підтримує передачу гри.')
+  let current
+  try {
+    current = peer()
+    current.stream = game.canvas.captureStream(60)
+    const [track] = current.stream.getVideoTracks()
+    track.contentHint = 'motion'
+    current.pc.addTrack(track, current.stream)
+    wire(current, current.pc.createDataChannel('pad'))
+    await describe(current)
+  } catch { failed(current) }
+})
+
+function receiveSignal({ kind, data }) {
+  if (!both) return
+  if (kind === 'stop') return finish()
+  if (kind === 'relay' && !host && !session) return startRelay()
+  if (kind === 'offer' && !host && !session) {
+    if (!window.RTCPeerConnection) return message('Потрібен браузер з WebRTC.')
+    const current = peer()
+    current.pc.ontrack = ({ track }) => {
+      if (current === session && track.kind === 'video') video.srcObject = new MediaStream([track])
+    }
+    current.pc.ondatachannel = ({ channel }) => {
+      if (current === session && !current.channel && channel.label === 'pad') {
+        current.channel = channel
+        wire(current, channel)
+      } else channel.close()
+    }
+  }
+  const current = session
+  if (!current) return
+  current.chain = current.chain.then(async () => {
+    if (current !== session) return
+    if (current.relay) return
+    if (kind === 'ice') return current.pc.addIceCandidate(JSON.parse(data))
+    if (kind !== (host ? 'answer' : 'offer')) return
+    await current.pc.setRemoteDescription({ type: kind, sdp: data })
+    if (!current.host && current === session) await describe(current)
+  }).catch(() => failed(current))
+}
+
+// Reuse the same controller validation and release watchdog for both transports.
+function startRelay() {
+  const current = session = { host, relay: true }
+  const channel = current.channel = {
+    readyState: 'open',
+    get bufferedAmount() { return socket?.bufferedAmount ?? Infinity },
+    send(data) { socket.send(JSON.stringify({ type: 'pad', data })) },
+  }
+  if (host) {
+    signal('relay')
+    const ctx = relayScreen.getContext('2d', { alpha: false })
+    let encoding = false, next = 0
+    // Capture before WebGPU expires the current canvas texture. Skip frames
+    // while busy rather than accumulating encode jobs on a slow device.
+    current.unsubscribe = game.onFrame(() => {
+      const now = performance.now()
+      if (encoding || now < next || socket.bufferedAmount) return
+      next = now + 1000 / 24
+      ctx.drawImage(game.canvas, 0, 0, 960, 540)
+      encoding = true
+      relayScreen.toBlob(blob => {
+        encoding = false
+        if (session === current && blob && blob.size <= 196608 && socket?.readyState === WebSocket.OPEN)
+          socket.send(blob)
+      }, 'image/jpeg', 0.68)
+    })
+  }
+  wire(current, channel)
+  channel.onopen()
+  refreshShare()
+}
+
+async function displayRelayFrame(blob) {
+  const current = session
+  if (!current?.relay || current.host || current.decoding) return
+  current.decoding = true
+  try {
+    const bitmap = await createImageBitmap(blob)
+    if (session === current) relayScreen.getContext('2d').drawImage(bitmap, 0, 0)
+    bitmap.close()
+  } catch { failed(current) }
+  finally { current.decoding = false }
+}

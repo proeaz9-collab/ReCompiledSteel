@@ -8,6 +8,7 @@ const codeAlphabet = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ'
 const roomCodeFormat = /^[2-9A-HJ-NP-Z]{6}$/
 const files = {
   '/': ['index.html', 'text/html; charset=utf-8'],
+  '/controller.mjs': ['../setup/controller.mjs', 'text/javascript; charset=utf-8'],
   '/lobby.js': ['lobby.js', 'text/javascript; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
 }
@@ -32,7 +33,7 @@ export function createLobbyServer(allowedOrigins = []) {
     })
     response.end(request.method === 'HEAD' ? undefined : asset.body)
   })
-  const sockets = new WebSocketServer({ noServer: true, maxPayload: 1024 })
+  const sockets = new WebSocketServer({ noServer: true, maxPayload: 196608 })
 
   server.on('upgrade', (request, socket, head) => {
     let origin
@@ -69,12 +70,14 @@ export function createLobbyServer(allowedOrigins = []) {
   sockets.on('connection', client => {
     let room
     let nextAction = 0
+    let signalWindow = 0, signals = 0
     client.alive = true
     client.on('pong', () => { client.alive = true })
     client.on('error', () => client.terminate())
 
     function leave() {
       if (!room) return
+      room.relay = false
       room.ready.clear()
       room.players.delete(client)
       if (room.players.size) update(room)
@@ -88,9 +91,19 @@ export function createLobbyServer(allowedOrigins = []) {
 
     client.on('close', leave)
     client.on('message', (raw, binary) => {
+      if (binary) {
+        if (!room?.relay || room.ready.size !== 2) return
+        const [host, guest] = room.players.keys()
+        if (client !== host || guest.bufferedAmount > 196608 || raw[0] !== 255 || raw[1] !== 216) return
+        const now = Date.now()
+        if (now < room.nextFrame) return
+        room.nextFrame = now + 30
+        guest.send(raw, { binary: true })
+        return
+      }
+      if (raw.length > 32768) return client.close(1009)
       let request
       try {
-        if (binary) throw new Error('Expected a JSON message')
         request = JSON.parse(raw.toString())
       } catch {
         return fail('Не вдалося прочитати запит.')
@@ -100,12 +113,33 @@ export function createLobbyServer(allowedOrigins = []) {
         send(client, { type: 'left' })
         return
       }
+      if (request?.type === 'pad') {
+        if (!room?.relay || room.ready.size !== 2 || typeof request.data !== 'string' || request.data.length > 80) return
+        const [host, guest] = room.players.keys()
+        if (client === guest && host.bufferedAmount < 4096) send(host, { type: 'pad', data: request.data })
+        return
+      }
+      if (request?.type === 'signal') {
+        if (room?.ready.size !== 2) return fail('Потрібна готовність обох гравців.')
+        const now = Date.now()
+        if (now >= signalWindow) { signalWindow = now + 10000; signals = 0 }
+        if (++signals > 96) return client.close(1008)
+        const [host, guest] = room.players.keys()
+        const { kind, data } = request
+        if ((kind !== 'stop' && kind !== 'ice' && !(client === host ? ['offer', 'relay'].includes(kind) : kind === 'answer')) ||
+            typeof data !== 'string' || (kind === 'ice' && data.length > 2048))
+          return fail('Некоректний запит WebRTC.')
+        if (kind === 'relay') { room.relay = true; room.nextFrame = 0 }
+        if (kind === 'stop' || kind === 'offer') room.relay = false
+        send(client === host ? guest : host, { type: 'signal', kind, data })
+        return
+      }
       if (request?.type === 'ready') {
         if (room?.players.size !== 2 || typeof request.ready !== 'boolean')
           return fail('Потрібні двоє гравців.')
         const name = room.players.get(client)
         if (request.ready) room.ready.add(name)
-        else room.ready.delete(name)
+        else { room.ready.delete(name); room.relay = false }
         update(room)
         return
       }
