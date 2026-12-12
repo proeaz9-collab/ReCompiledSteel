@@ -61,3 +61,12 @@ test('fight HUD activates the opponent only after Multiplayer selection', () => 
   frame()
   assert.ok(pad[1].every(n => n === 0))
 })
+
+test('changing damage textures do not stall the bot', () => {
+  const {pad,frame} = fixture()
+  frame(heading,ready)
+  frame([753628198391121191n,1036,556])
+  assert.ok(pad[0].some(Boolean))
+  frame()
+  assert.deepEqual(pad.at(-1),[0,0,0,0,0,0,0])
+})

@@ -3,12 +3,12 @@
 // so an A press can't leave the launcher or select a single-player mode.
 export function createOpponent(write) {
   const low = hash => Number(BigInt.asUintN(32, hash))
-  const healthPanel = low(18309493559775031805n)
   let multiplayer = false
   const font = low(13097174416651619881n)
   const colorPanel = low(11031380216262910683n)
   const readyPanel = low(5433142624396194818n)
   let remote = false, heading, join, name, color, ready, health
+  let steps = 0
   let held = false, next = 0, combo = 0
   function release() {
     if (held) write(0,0,0,0,0,0,0)
@@ -19,14 +19,16 @@ export function createOpponent(write) {
       remote = value
       write(0,0,0,0,0,0,0)
       held = false
-      next = combo = 0
+      steps = next = combo = 0
     },
     begin() {
       heading = join = name = color = ready = health = false
     },
     hud(hash, view, data) {
       if (remote) return
-      if (hash === healthPanel) health = true
+      // The right-hand damage silhouette changes texture during combat.
+      // Its position stays fixed even when a body part changes state.
+      if (view.getFloat32(data+4) === 556 && view.getFloat32(data) === 1036) health = true
       if (hash === font) {
         const y = Math.round(view.getFloat32(data+4))
         const x = Math.round(view.getFloat32(data))
@@ -42,7 +44,12 @@ export function createOpponent(write) {
       const select = heading && !ready && (join || color || name)
       if (!select && !(multiplayer && health)) {
         release()
-        combo = 0
+        steps = combo = 0
+        return
+      }
+      // Keep walking for several game frames even on a very slow GPU.
+      if (steps > 0) {
+        steps--
         return
       }
       if (now < next) return
@@ -59,7 +66,10 @@ export function createOpponent(write) {
       if (select) return press(join ? 16 : 4096, 160)
       const far = feet && feet[3] && feet[7] && Math.hypot(feet[0]-feet[4],feet[2]-feet[6]) > 12
       const roll = Math.random()
-      if (far && roll < 0.85) return press(4, 320, 0, -30000)
+      if ((far && roll < 0.85) || roll < 0.08) {
+        steps = 3
+        return press(4, 320, 0, -30000)
+      }
       if (combo === 0 && roll < 0.2) return press(0, 350, 255)
       if (combo === 0 && roll < 0.33) return press(256 | (roll < 0.26 ? 1 : 2), 190)
       const heavy = ++combo >= 3 || roll > 0.85
