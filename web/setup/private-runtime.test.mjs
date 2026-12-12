@@ -75,10 +75,10 @@ test(
       length = read(),
       end = i + length,
       num = read()
-    // The last function is the vector helper. Global 1 is the TLS base.
+    // Export the vector helper, TLS base and displaced cache for this test only.
     const ids = [524, 535, 536, 537, 544, 550, 558, 559, 30744]
-    const extra = ids.flatMap((id, n) => [2, 120, 48 + n, 0, ...leb(id)]).concat([2, 116, 108, 3, 1])
-    let content = Buffer.concat([Buffer.from(leb(num + 10)), b.subarray(i, end), Buffer.from(extra)])
+    const extra = ids.flatMap((id, n) => [2, 120, 48 + n, 0, ...leb(id)]).concat([2, 116, 108, 3, 1, 2, 108, 50, 3, 29])
+    let content = Buffer.concat([Buffer.from(leb(num + 11)), b.subarray(i, end), Buffer.from(extra)])
     const mod = await WebAssembly.compile(
       Buffer.concat([
         b.subarray(0, start),
@@ -101,6 +101,7 @@ test(
     const owner = 1700000,
       data = 1800000,
       out = 1900000
+    e.l2.value = 2000000
     for (const [width, put, get] of [
       [1, e.x6, e.x7],
       [2, e.x4, e.x5],
@@ -110,7 +111,11 @@ test(
       for (let n = 0; n < 4096; n++) {
         const page = 0xa0000 + (n % 512),
           off = n % (4097 - width)
-        const slot = e.tl.value + 24 + 24 * (page % 16)
+        const primary = e.tl.value + 24 + 24 * (page % 16)
+        const displaced = e.l2.value + 24 * (page % 512)
+        const slot = n & 512 ? displaced : primary
+        // A different page sharing the TLS slot must survive an L2 hit.
+        d.setUint32(primary + 12, page + 16, true)
         d.setBigUint64(slot, d.getBigUint64(493912, true), true)
         d.setUint32(slot + 8, owner, true)
         d.setUint32(slot + 12, page, true)
@@ -123,6 +128,7 @@ test(
         assert.equal(d[method](data + off), v)
         assert.equal(get(owner, a, out), 1)
         assert.equal(d[method](out, true), v)
+        if (slot === displaced) assert.equal(d.getUint32(primary + 12, true), page + 16)
         if (!(off % 16)) assert.equal(e.x8(owner, a), data + off)
       }
     }

@@ -130,6 +130,23 @@ async function meshRuntime(blob, crowd = true) {
     0x20,3,0x28,2,8,...c(12),0x74,0x24,33,
     ...generation,0x24,34,
   ]
+  // Read displaced pages in place. A hit does not need to swap two
+  // shared_ptr entries back through FillCache. Both caches belong to
+  // this worker. Validate owner, page and mapping generation before use.
+  const cached = [
+    0x02,0x40,
+      0x02,0x40,
+        ...src.subarray(0x26a3c,0x26a63),
+        0x0c,1,
+      0x0b,
+      0x23,29,0x45,0x0d,1,
+      0x23,29,0x20,6,...c(511),0x71,...c(24),0x6c,0x6a,0x22,7,
+      0x28,2,8,0x20,0,0x47,0x0d,1,
+      0x20,7,0x28,2,12,0x20,6,0x47,0x0d,1,
+    0x0b,
+    0x20,7,0x29,3,0,...generation,0x52,0x0d,0,
+    ...src.subarray(0x26a86,0x26a90),
+  ]
   // Vector routines lock and enter JS for aligned 16-byte
   // accesses. These never cross a 4096-byte page. Reuse the scalar
   // loader's TLS initialization, page validation and FillCache fallback.
@@ -138,7 +155,8 @@ async function meshRuntime(blob, crowd = true) {
     1,6,127, // locals 2..7
     0x20,1,...c(4095),0x71,0x21,4,
     0x02,0x40,
-    ...src.subarray(0x26a0f,0x26a90),
+      0x02,0x40,...cached,0x20,5,0x0f,0x0b,
+      ...src.subarray(0x26a0f,0x26a90),
     0x0b,0x20,5,0x0b,
   ]
   const helper = [...leb(vector.length),...vector]
@@ -163,10 +181,7 @@ async function meshRuntime(blob, crowd = true) {
       0x02,0x40,
         0x20,1,...c(4095),0x71,0x21,4,
         ...(width === 1 ? [] : [0x20,4,...c(4096-width),0x4b,0x0d,0]),
-        // Same TLS slot, owner and page checks as Load<uint32_t>.
-        ...src.subarray(0x26a3c,0x26a63),
-        0x20,7,0x29,3,0,...generation,0x52,0x0d,0,
-        ...src.subarray(0x26a86,0x26a90),
+        ...cached,
         ...src.subarray(start,end),...c(1),0x0f,
       0x0b,
       0x20,0,0x20,1,0x20,2,0x10,...leb(30745+i),0x0b,
@@ -228,13 +243,23 @@ async function meshRuntime(blob, crowd = true) {
   }
   edit(12941,6,[...leb(30526+types.length),...leb(30393+types.length)])
   edit(43470,0,types)
-  edit(43482,3,[...leb(205),35])
-  edit(43649,0,[...Array(7).fill([127,1,65,0,11]).flat(),126,1,66,0,11])
+  edit(43482,3,[...leb(210),36])
+  edit(43649,0,[...Array(7).fill([127,1,65,0,11]).flat(),126,1,66,0,11,127,1,65,0,11])
   // RealSteelSwapHook increments this atomic after PublishGuestFrame
   // releases its lock. Wake a waiting browser without consuming the
   // previous counter value still on the stack for logging.
   const notify = [...c(swapCounter2P), ...c(1), 0xfe,0,2,0, 0x1a]
-  edit(107715,4,leb(25854655 + notify.length + growth + publishGrowth + pages.length + lookup.length + remember.length + extra))
+  // XMPGetPlaybackController (0x7001B) throttles tight polling loops
+  // with a 10 ms sleep. This game queries it during normal frame updates.
+  // Allow one free query per worker per swap. Repeated requests in the
+  // same swap still reach the SDK sleep, including while swaps are stalled.
+  const readSwap = [...c(0),0xfe,0x10,2,...leb(swapCounter2P)]
+  const musicThrottle = [
+    ...readSwap,0x23,35,0x47,0x04,0x40,
+      ...readSwap,0x24,35,0x0c,5, // same exit as original br 4 outside if
+    0x0b,
+  ]
+  edit(107715,4,leb(25854655 + musicThrottle.length + notify.length + growth + publishGrowth + pages.length + lookup.length + remember.length + extra))
   edit(107719,3,leb(30393+types.length))
   edit(0x22662,1,leb(79 + notify.length))
   edit(0x2267c,0,notify)
@@ -270,6 +295,8 @@ async function meshRuntime(blob, crowd = true) {
   edit(0x15c0cf6,2,leb(170 + lookup.length + remember.length))
   edit(0x15c0cfb,0,lookup)
   edit(0x15c0d33,0,remember)
+  edit(0x16d4b46,2,leb(7475 + musicThrottle.length))
+  edit(0x16d6213,0,musicThrottle)
   edit(25962374,0,helper)
   return new Blob([...parts,src.subarray(from)],{type:'application/wasm'})
 }

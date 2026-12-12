@@ -89,7 +89,7 @@ document.querySelector('#clear-extras').onclick = () => {
 let verifiedRuntime
 function configurePlayer() {
   document.querySelector('#screen-title').textContent = 'Керування'
-  screen.querySelector('span').textContent = 'Wasm32 · v26'
+  screen.querySelector('span').textContent = 'Wasm32 · v27'
   screen.querySelector('.stage').classList.add('live')
   canvas.setAttribute('aria-label', 'Кадр гри')
   if (!screen.classList.contains('expanded')) openScreen.textContent = 'На весь екран'
