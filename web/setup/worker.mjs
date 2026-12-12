@@ -87,7 +87,9 @@ self.onmessage = async ({ data: { game, update, loadExecutable, loadGuest } }) =
             if (name !== '.' && name !== '..') collect(path + '/' + name)
           }
         } else {
+          // Release each MEMFS allocation as soon as its transferable copy exists.
           files.push({ path, bytes: FS.readFile(path) })
+          FS.unlink(path)
         }
       }
       collect('/installed/game')

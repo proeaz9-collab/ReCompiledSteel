@@ -42,21 +42,30 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
   const format = readback ? 'rgba8unorm' : navigator.gpu.getPreferredCanvasFormat()
   // The guest coordinate space stays 1280x720. All output widths keep
   // WebGPU copy rows aligned to 256 bytes, including software readback.
-  if (![360, 540, 720].includes(height)) throw new RangeError('Invalid render height')
-  const width = height * 16 / 9
-  canvas.width = width
-  canvas.height = height
-  let target, staging
-  if (readback) {
-    target = device.createTexture({ size: [width, height], format,
-      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC })
-    staging = device.createBuffer({ size: width * height * 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
-  } else {
-    context.configure({ device, format, alphaMode: 'opaque' })
+  const auto = height === 0
+  let nextHeight = auto ? (software || readback ? 360 : 720) : height
+  let width, depthTexture, depth, target, staging
+  function resize(h) {
+    if (![360, 540, 720].includes(h)) throw new RangeError('Invalid render height')
+    height = h
+    width = height * 16 / 9
+    canvas.width = width
+    canvas.height = height
+    depthTexture?.destroy()
+    depthTexture = device.createTexture({ size: [width, height], format: 'depth24plus',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT })
+    depth = depthTexture.createView()
+    if (readback) {
+      target?.destroy()
+      staging?.destroy()
+      target = device.createTexture({ size: [width, height], format,
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC })
+      staging = device.createBuffer({ size: width * height * 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+    } else context.configure({ device, format, alphaMode: 'opaque' })
   }
+  resize(nextHeight)
   const program = device.createShaderModule({ code: shader })
-  const depth = device.createTexture({ size: [width, height], format: 'depth24plus',
-    usage: GPUTextureUsage.RENDER_ATTACHMENT }).createView()
+  let pressure = 0, inFlight = 0
   const bindings = device.createBindGroupLayout({ entries: [
     { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: {} },
     { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
@@ -158,27 +167,33 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
         const constants = start + 4
         const indices = constants + 112
         start = indices + Math.ceil(indexCount / 2) * 4
-        const matrix = cursor + size * 16
-        const ib = matrix + 112
-        const end = ib + start - indices
-        if (end > storage.byteLength) continue
-        let valid = true
+        // Draws often reference a small slice of a shared vertex buffer.
+        // Preserve strip restart and offset the original indices at draw time.
+        let first = size, last = -1
+        const ib = cursor
+        const vb = ib + start - indices
+        if (vb > storage.byteLength) continue
         for (let j = 0; j < indexCount; j++) {
           const index = view.getUint16(indices + j * 2)
-          if (index >= size && index !== 65535) { valid = false; break }
           shorts[ib / 2 + j] = index
+          if (index === 65535) continue
+          if (index < first) first = index
+          if (index > last) last = index
         }
-        if (!valid) continue
-        for (let j = 0; j < size; j++) {
+        if (last < first || last >= size) continue
+        const matrix = vb + (last - first + 1) * 16
+        const end = matrix + 112
+        if (end > storage.byteLength) continue
+        for (let j = first; j <= last; j++) {
           const src = data + j * stride
-          const dst = cursor / 4 + j * 4
+          const dst = vb / 4 + (j - first) * 4
           words[dst] = view.getUint32(src)
           words[dst + 1] = view.getUint32(src + 4)
           words[dst + 2] = view.getUint32(src + 8)
           words[dst + 3] = view.getUint32(src + stride - 4)
         }
         for (let j = 0; j < 28; j++) words[matrix / 4 + j] = view.getUint32(constants + j * 4, true)
-        batches.push({ group: material(view, record, true), indexCount, vb: cursor, matrix, ib })
+        batches.push({ group: material(view, record, true), indexCount, vb, matrix, ib, baseVertex: -first })
         cursor = end
         meshes++
         continue
@@ -216,6 +231,7 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
       else batches.push({ group, first, count: used / 8 - first })
     }
     if (!used && !cursor) return
+    if (nextHeight !== height) resize(nextHeight)
     if (cursor) device.queue.writeBuffer(geometry, 0, storage, 0, cursor)
     if (used && (!buffer || buffer.size < used * 4)) {
       buffer?.destroy()
@@ -243,7 +259,7 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
         pass.setVertexBuffer(0, geometry, batch.vb, batch.matrix - batch.vb)
         pass.setVertexBuffer(1, geometry, batch.matrix, 112)
         pass.setIndexBuffer(geometry, 'uint16', batch.ib, batch.indexCount * 2)
-        pass.drawIndexed(batch.indexCount)
+        pass.drawIndexed(batch.indexCount, 1, 0, batch.baseVertex)
       } else {
         pass.draw(batch.count, 1, batch.first)
       }
@@ -252,7 +268,12 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
     if (readback) encoder.copyTextureToBuffer({ texture: target },
       { buffer: staging, bytesPerRow: width * 4 }, [width, height])
     device.queue.submit([encoder.finish()])
-    if (readback) {
+    if (!readback) {
+      // Do not let slow adapters accumulate stale frames and input latency.
+      inFlight++
+      const done = () => { inFlight-- }
+      device.queue.onSubmittedWorkDone().then(done, done)
+    } else {
       await staging.mapAsync(GPUMapMode.READ)
       if (closed) return
       context.putImageData(new ImageData(new Uint8ClampedArray(staging.getMappedRange()), width, height), 0, 0)
@@ -271,6 +292,16 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
     if (presented === 1 || now - lastTime >= 1000) {
       const rate = presented === 1 ? '…' : ((presented - lastCount) * 1000 / (now - lastTime)).toFixed(1)
       status.textContent = `WebGPU · ${height}p · ${rate} FPS · кадр ${presented} · 3D ${meshes} · текстур ${textures.size}`
+      if (auto && presented > 1) {
+        const fps = Number(rate)
+        const visible = !document.hidden && now - lastTime < 2500
+        const direction = visible ? (fps < 43 ? -1 : fps >= 57 ? 1 : 0) : 0
+        pressure = direction * pressure > 0 ? pressure + direction : direction
+        if (pressure <= -2 || pressure >= 6) {
+          nextHeight = Math.min(720, Math.max(360, height + direction * 180))
+          pressure = 0
+        }
+      }
       lastTime = now
       lastCount = presented
     }
@@ -283,7 +314,7 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
   }
   async function tick() {
     try {
-      const address = module._rs_take_frame()
+      const address = inFlight < 2 ? module._rs_take_frame() : 0
       if (address) await render(address)
       if (closed) return
       frame = requestAnimationFrame(tick)

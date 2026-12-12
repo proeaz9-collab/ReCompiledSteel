@@ -250,7 +250,7 @@ function wire(current, channel) {
     message('З’єднано · Match Modes → Multiplayer → Start на P2')
     if (current.host) {
       game.reserve(true)
-      let last = 0
+      let last = 0, previous
       channel.onmessage = ({ data }) => {
         if (!live() || typeof data !== 'string' || data.length > 80) return
         let pad
@@ -258,11 +258,13 @@ function wire(current, channel) {
         if (!Array.isArray(pad) || pad.length !== 7 || !pad.every((v, i) =>
           Number.isInteger(v) && (i < 3 ? v >= 0 && v <= (i ? 255 : 65535) : v >= -32768 && v <= 32767))) return
         last = performance.now()
-        game.write(...pad)
+        if (previous !== data) game.write(...pad)
+        previous = data
       }
       current.heartbeat = setInterval(() => {
         if (last && performance.now() - last > 1000) {
           game.write(0, 0, 0, 0, 0, 0, 0)
+          previous = undefined
           last = 0
         }
       }, 250)
@@ -348,7 +350,12 @@ function startRelay() {
       const now = performance.now()
       if (encoding || now < next || socket.bufferedAmount) return
       next = now + 1000 / 24
-      ctx.drawImage(game.canvas, 0, 0, 960, 540)
+      const width = game.canvas.width === 640 ? 640 : 960
+      if (relayScreen.width !== width) {
+        relayScreen.width = width
+        relayScreen.height = width * 9 / 16
+      }
+      ctx.drawImage(game.canvas, 0, 0, relayScreen.width, relayScreen.height)
       encoding = true
       relayScreen.toBlob(blob => {
         encoding = false
@@ -368,7 +375,7 @@ async function displayRelayFrame(blob) {
   current.decoding = true
   try {
     const bitmap = await createImageBitmap(blob)
-    if (session === current) relayScreen.getContext('2d').drawImage(bitmap, 0, 0)
+    if (session === current) relayScreen.getContext('2d').drawImage(bitmap, 0, 0, relayScreen.width, relayScreen.height)
     bitmap.close()
   } catch { failed(current) }
   finally { current.decoding = false }

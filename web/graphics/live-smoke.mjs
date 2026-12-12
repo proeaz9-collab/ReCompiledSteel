@@ -12,12 +12,13 @@ export async function checkLiveFrame() {
   // A third malformed draw must be skipped without losing the HUD.
   for (const [stride, z, bad] of [[32, 0.2, false], [28, 0.8, false], [32, 0, true]]) {
     const header = new Uint32Array(heap.buffer, at, 20)
-    header.set([3, stride])
+    header.set([5, stride])
     if (z === 0.2) {
       header.set([4096, texture.length - 36, 1, 0], 2)
       heap.set(texture.subarray(8, 32), at + 24)
     }
-    at += 80
+    // Skip one unused vertex on each side of the indexed range.
+    at += 80 + stride
     for (const [x, y] of [[-1, 0], [1, 0], [0, 1]]) {
       view.setFloat32(at, x)
       view.setFloat32(at + 4, y)
@@ -26,12 +27,14 @@ export async function checkLiveFrame() {
       view.setUint32(at + stride - 4, 0x3a003400)
       at += stride
     }
+    at += stride
     view.setUint32(at, 3, true)
     const matrix = new Float32Array(heap.buffer, at + 4, 28)
     for (const i of [0, 5, 10, 15, 16, 21, 26]) matrix[i] = 1
     at += 116
-    view.setUint16(at + 2, 1)
-    view.setUint16(at + 4, bad ? 3 : 2)
+    view.setUint16(at, 1)
+    view.setUint16(at + 2, 2)
+    view.setUint16(at + 4, bad ? 5 : 3)
     at += 8
   }
   new Uint32Array(heap.buffer, at, 2).set([4, 12])
