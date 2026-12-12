@@ -85,8 +85,13 @@ self.onmessage = async ({ data: { game, update, addons = [], mods = [], loadExec
       FS.unmount('/packages')
     }
 
-    if (addons.length && !FS.analyzePath('/installed/user/0000000000000000').exists)
-      throw new Error('Онови сторінку для підтримки DLC.')
+    // The native installer skips unsupported packages. Check each result
+    // before reporting success, including mixed valid and invalid selections.
+    for (const [i, file] of addons.entries()) {
+      const header = '/installed/user/0000000000000000/584111E0/Headers/00000002/addon' + i + '.header'
+      if (!FS.analyzePath(header).exists)
+        throw new Error('Невідповідний або пошкоджений DLC Real Steel — ' + file.name)
+    }
     const replaced = await applyMods(FS, mods)
     const executableBytes = FS.stat('/installed/game/default.xex').size
     const patchBytes = FS.stat('/installed/game/default.xexp').size
