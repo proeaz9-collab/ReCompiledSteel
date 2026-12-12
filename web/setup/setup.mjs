@@ -103,8 +103,9 @@ async function startGuest(files) {
   canvas.replaceWith(fresh)
   canvas = fresh
   configurePlayer()
-  const resolution = document.querySelector('#render-height')
-  resolution.disabled = true
+  const resolution = document.querySelector('[name=quality]:checked')
+  for (const choice of qualities) choice.disabled = true
+  document.querySelector('#quality-info').textContent = 'Щоб змінити якість, зупини гру.'
   const runtime = verifiedRuntime ? await openRuntime(verifiedRuntime) : null
   verifiedRuntime = undefined
   if (runtime) window.addEventListener('pagehide', event => {
@@ -245,7 +246,7 @@ openScreen.addEventListener('click', async () => {
 })
 
 
-const inputs = [...form.querySelectorAll('input[type=file]')]
+const inputs = [...document.querySelectorAll('input[type=file]')]
 const endpointField = document.querySelector('#endpoint')
 if (['localhost', '127.0.0.1'].includes(location.hostname)) {
   endpointField.value = 'http://127.0.0.1:43911'
@@ -266,9 +267,8 @@ if (portable) {
 }
 reset()
 function reset() {
-  document.querySelector('#resolution').hidden = !playing()
   pilot.required = playing()
-  document.querySelector('#checklist').textContent = inputs.filter(input => !input.closest('[hidden]'))
+  document.querySelector('#checklist').textContent = inputs.filter(input => input !== runtimeInput || (portable && !diagnostic.checked))
     .map(input => input.parentElement.querySelector('strong').textContent + ' · ' + input.files.length).join('  /  ')
   ++revision
   worker?.terminate()
@@ -396,11 +396,33 @@ form.addEventListener('submit', async event => {
   }
 })
 
+const qualities = [...document.querySelectorAll('[name=quality]')]
+try {
+  const saved = qualities.find(q => q.value === localStorage.getItem('steel-quality'))
+  if (saved) saved.checked = true
+} catch {}
+function showQuality() {
+  const selected = qualities.find(q => q.checked)
+  document.querySelector('#current-quality').textContent = 'Графіка · ' + selected.nextElementSibling.textContent + ' →'
+  document.querySelector('#quality-info').textContent = selected.value === '0' ?
+    'Гра сама знижує або підвищує якість залежно від FPS.' : 'Фіксована роздільна здатність · ' + selected.parentElement.lastElementChild.textContent
+  try { localStorage.setItem('steel-quality', selected.value) } catch {}
+}
+for (const choice of qualities) choice.onchange = showQuality
+showQuality()
+new MutationObserver(() => {
+  document.querySelector('#mod-status').textContent = output.textContent
+}).observe(output, {childList:true})
 function highlightSection() {
+  const pages = [...document.querySelectorAll('[data-page]')]
+  const page = pages.find(el => '#' + el.id === location.hash) ||
+    document.querySelector(!location.hash && new URL(location.href).searchParams.has('room') ? '#lobby' : '#setup')
+  for (const section of pages) section.hidden = section !== page
   for (const link of document.querySelectorAll('aside a')) {
-    if (link.hash === (location.hash || '#setup')) link.setAttribute('aria-current', 'location')
+    if (link.hash === '#' + page.id) link.setAttribute('aria-current', 'page')
     else link.removeAttribute('aria-current')
   }
+  window.scrollTo(0,0)
 }
 window.addEventListener('hashchange', highlightSection)
 highlightSection()

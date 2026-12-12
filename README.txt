@@ -8,6 +8,13 @@ This build is for testing. You can reach the menus and start a two-player
 match. Some robot parts and arena surfaces are missing or incorrectly shaded.
 Performance varies, and Safari on iPad has not been verified.
 
+Robot rendering
+The original 2P archive supports the extended robot renderer. The launcher
+checks the module hash and adapts its draw capture in memory. Your ZIP is
+unchanged. Other runtime versions keep their original capture capabilities.
+Lighting is approximate. Some special effects and alternate materials may
+still differ on other stages and DLC models.
+
 Before you start
 Use a current browser with WebGPU and WebAssembly threads. Start with desktop
 Chrome or Edge and enable hardware acceleration. Close memory-heavy tabs.
@@ -23,13 +30,15 @@ on your device. The public launcher does not supply the private runtime.
 Without it, use the diagnostic checkbox to check the two game packages.
 
 Launch
-Open the page, choose the runtime, game and update in that order, then wait
+In Грати (Play), choose the runtime, game and update in that order. Wait
 for validation. Enter your nickname (up to 24 characters) and press Грати.
 The launcher remembers this name locally and fills it in for online rooms.
 It does not rename the Xbox profile. The game requests fullscreen, with a
 viewport fallback. До меню returns to the launcher without stopping play.
 Cycle the touch controls between P1, P2 (when available) and hidden.
-Leave the resolution on Auto for the first run.
+Use Графіка for quality, DLC та моди for add-ons, Онлайн for the lobby
+and Керування for controls. Switching tabs preserves selected files.
+Your browser remembers the graphics preset. Choose it before starting.
 Press Enter at the title screen. Use the arrow keys to move, Z to confirm
 and X to go back. Trial copies can restrict some modes.
 
@@ -46,7 +55,9 @@ Changes apply only to this session. Original files stay untouched.
 
 Performance
 Auto adjusts between 360p, 540p and 720p. Choose 360p for slower graphics,
-540p for a balance, or 720p for sharper text. Frames submitted to WebGPU
+540p for a balance, 720p for HD, or Ультра for fixed 1080p. This affects
+render resolution, not the resolution of the source textures.
+Frames submitted to WebGPU
 are counted separately from guest swap requests. Neither measures latency.
 If the canvas stays black, try adding ?readback to the launcher URL.
 This forces a slower copy through a 2D canvas. Keep the host tab visible.
@@ -64,7 +75,7 @@ The host needs the 2P runtime and a compatible HTTPS lobby server. GitHub
 Pages only runs the launcher. There is no shared public lobby by default.
 The guest needs the invite link and a nickname. Audio stays on the host.
 
-  1. Start Play. Enter the trusted server URL under "Сервер лобі".
+  1. Start the game. Select До меню, then Онлайн. Enter the lobby URL.
   2. Enter a nickname, click "Створити кімнату" and send the link privately.
   3. The guest enters a nickname and clicks "Приєднатися".
   4. Both click "Я готовий". The host clicks "Почати спільну гру".

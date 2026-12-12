@@ -20,6 +20,10 @@ struct Vertex {
   let clip = vec4f(dot(p0,world), dot(p1,world), dot(p2,world), dot(p3,world));
   // Signed 10:10:10 normals in the rigid vertex declaration. Keep the
   // identity path for crowd records and declarations without normals.
+  if (material == 3u) {
+    let tint = unpack4x8unorm(normal).bgra;
+    return Vertex(clip, uv.yx, tint);
+  }
   var light = 1.0;
   var gloss = 0.0;
   if (normal != 0u) {
@@ -45,9 +49,44 @@ struct Vertex {
   if (texel.a < 0.1) { discard; }
   return vec4f(texel.rgb, 1.0);
 }
+@fragment fn beam(v: Vertex) -> @location(0) vec4f {
+  let sampleColor = textureSample(image, linearSampler, v.uv);
+  return vec4f(sampleColor.rgb * v.color.rgb, sampleColor.a * v.color.a * 0.28);
+}
 @fragment fn fragment(v: Vertex) -> @location(0) vec4f {
   return textureSample(image, linearSampler, v.uv) * v.color;
 }`
+
+// The 44-byte declaration carries the explicit weight of the first
+// influence. The second weight is implicit. Transform normals without
+// translation so highlights follow the moving armor.
+export function skinVertex(view, src, palette, floats, dst, stride = 44) {
+  const indices = view.getUint32(src + stride - 16)
+  const a = indices & 255
+  const b = indices >>> 8 & 255
+  const t = stride === 32 ? 1 : view.getFloat32(src + 16)
+  if (a >= 20 || !(t >= 0 && t <= 1) || (t !== 1 && b >= 20)) return -1
+  const x = view.getFloat32(src), y = view.getFloat32(src + 4), z = view.getFloat32(src + 8)
+  const packed = view.getUint32(src + stride - 12)
+  const nx = packed << 22 >> 22, ny = packed << 12 >> 22, nz = packed << 2 >> 22
+  let normal = 0
+  for (let axis = 0; axis < 3; axis++) {
+    const u = palette + a * 48 + axis * 16
+    let m0 = view.getFloat32(u, true), m1 = view.getFloat32(u + 4, true)
+    let m2 = view.getFloat32(u + 8, true), m3 = view.getFloat32(u + 12, true)
+    if (t !== 1) {
+      const v = palette + b * 48 + axis * 16
+      m0 = t * m0 + (1-t) * view.getFloat32(v, true)
+      m1 = t * m1 + (1-t) * view.getFloat32(v + 4, true)
+      m2 = t * m2 + (1-t) * view.getFloat32(v + 8, true)
+      m3 = t * m3 + (1-t) * view.getFloat32(v + 12, true)
+    }
+    floats[dst + axis] = x * m0 + y * m1 + z * m2 + m3
+    const component = Math.round(nx * m0 + ny * m1 + nz * m2)
+    normal |= (Math.max(-511, Math.min(511, component)) & 1023) << (axis * 10)
+  }
+  return normal
+}
 
 export async function attachLiveRenderer(module, canvas, status, onFrame, loader = './load-texture.mjs', height = 720) {
   const { createTextureDecoder } = await import(loader)
@@ -67,7 +106,7 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
   let nextHeight = auto ? (software || readback ? 360 : 720) : height
   let width, depthTexture, depth, target, staging
   function resize(h) {
-    if (![360, 540, 720].includes(h)) throw new RangeError('Invalid render height')
+    if (![360, 540, 720, 1080].includes(h)) throw new RangeError('Invalid render height')
     height = h
     width = height * 16 / 9
     canvas.width = width
@@ -92,7 +131,7 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
     { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
   ] })
   const layout = device.createPipelineLayout({ bindGroupLayouts: [bindings] })
-  const meshPipeline = await device.createRenderPipelineAsync({
+  const meshDescriptor = {
     layout,
     vertex: { module: program, entryPoint: 'mesh', buffers: [
       { arrayStride: 24, attributes: [
@@ -107,6 +146,15 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
     fragment: { module: program, entryPoint: 'surface', targets: [{ format }] },
     primitive: { topology: 'triangle-strip', stripIndexFormat: 'uint16' },
     depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less-equal' },
+  }
+  const meshPipeline = await device.createRenderPipelineAsync(meshDescriptor)
+  const beamPipeline = await device.createRenderPipelineAsync({
+    ...meshDescriptor,
+    depthStencil: { ...meshDescriptor.depthStencil, depthWriteEnabled: false },
+    fragment: { module: program, entryPoint: 'beam', targets: [{ format, blend: {
+      color: { srcFactor: 'src-alpha', dstFactor: 'one' },
+      alpha: { srcFactor: 'zero', dstFactor: 'one' },
+    } }] },
   })
   const pipeline = await device.createRenderPipelineAsync({
     layout,
@@ -160,9 +208,10 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
   }
 
   let vertices = new Float32Array(4096)
-  // Native snapshots cap geometry at 8 MiB. Pack XYZ, half UV, matrices
+  // Extended snapshots cap geometry at 16 MiB. Pack XYZ, half UV, matrices
   // and padded uint16 indices into a single aligned upload per frame.
-  const storage = new ArrayBuffer(8 * 1024 * 1024)
+  const storage = new ArrayBuffer(16 * 1024 * 1024)
+  const floats = new Float32Array(storage)
   const words = new Uint32Array(storage)
   const shorts = new Uint16Array(storage)
   const geometry = device.createBuffer({ size: storage.byteLength,
@@ -176,20 +225,30 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
     const count = module._rs_draw_count()
     const view = new DataView(module.HEAPU8.buffer)
     const batches = []
+    const streams = new Map()
+    const armorStreams = new Set()
     let used = 0, cursor = 0, meshes = 0
     for (let i = 0; i < count; ++i) {
       const record = start
-      const size = view.getUint32(record, true)
+      let size = view.getUint32(record, true)
       const stride = view.getUint32(record + 4, true)
       const scaleX = view.getFloat32(record + 48, true)
       const scaleY = view.getFloat32(record + 52, true)
-      const data = record + 80
+      let data = record + 80
       start = data + stride * size
-      if (stride === 28 || stride === 32) {
+      if (stride === 28 || stride === 32 || stride === 44) {
         const indexCount = view.getUint32(start, true)
         const constants = start + 4
         const indices = constants + 112
         start = indices + Math.ceil(indexCount / 2) * 4
+        const stream = view.getUint32(record + 56, true) * 64 + stride
+        if (size >= 256) streams.set(stream, {size,data})
+        if (!size) {
+          const shared = streams.get(stream)
+          if (!shared) continue
+          data = shared.data
+          size = shared.size
+        }
         // Draws often reference a small slice of a shared vertex buffer.
         // Preserve strip restart and offset the original indices at draw time.
         let first = size, last = -1
@@ -210,23 +269,54 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
         const formatId = view.getUint32(record + 28, true) & 63
         const dims = view.getUint32(record + 32, true)
         const w = (dims & 8191) + 1, h = ((dims >>> 13) & 8191) + 1
-        const fallback = !view.getUint32(record + 12, true) || (formatId === 6 && w === 640 && h === 360)
-        const armor = stride === 32 && formatId === 20 && w === 2048 && h === 1024
+        // Exclude shadow and preview passes. They reuse the same geometry
+        // but sample the previous render target or a stale audience atlas.
+        const clipZ = view.getFloat32(constants + 44, true)
+        const clipW = view.getFloat32(constants + 60, true)
+        if ((clipZ === 750 && clipW === 1000) ||
+            (formatId === 6 && w === 640 && h === 360) ||
+            (clipW === 0 && clipZ === -1 && w === 512 && stride === 32)) continue
+        const fallback = !view.getUint32(record + 12, true)
+        const armor = stride !== 28 && formatId === 20 && w === 2048 && h === 1024
+        if (stride === 44 && !armor) continue
+        const identified = stream >= 64
+        if (identified && armor) armorStreams.add(stream)
+        // Stage-light billboards and cones use vertex tint and additive
+        // blending. Treating their BC3 masks as solid hides the fighters.
+        const beam = stride === 32 && formatId === 20 && size <= 36 &&
+          (w === 128 || w === 256) && (h === 128 || h === 256) &&
+          (view.getFloat32(constants + 76, true) !== 0 ||
+           view.getFloat32(constants + 92, true) !== 0 ||
+           view.getFloat32(constants + 108, true) !== 0)
         const matrix = vb + (last - first + 1) * 24
         const end = matrix + 112
         if (end > storage.byteLength) continue
+        const palette = view.getUint32(record + 48, true)
+        const weighted = armor && palette && palette + 964 <= view.byteLength &&
+          view.getUint32(palette + 960, true) === view.getUint32(record + 52, true)
+        if (stride === 44 && !weighted) continue
+        let valid = true
         for (let j = first; j <= last; j++) {
           const src = data + j * stride
           const dst = vb / 4 + (j - first) * 6
-          words[dst] = view.getUint32(src)
-          words[dst + 1] = view.getUint32(src + 4)
-          words[dst + 2] = view.getUint32(src + 8)
+          if (weighted) {
+            const normal = skinVertex(view, src, palette, floats, dst, stride)
+            if (normal < 0) { valid = false; break }
+            words[dst + 4] = normal
+          } else {
+            words[dst] = view.getUint32(src)
+            words[dst + 1] = view.getUint32(src + 4)
+            words[dst + 2] = view.getUint32(src + 8)
+            words[dst + 4] = stride === 32 && (armor || fallback) ? view.getUint32(src + 20) : 0
+          }
           words[dst + 3] = view.getUint32(src + stride - 4)
-          words[dst + 4] = stride === 32 && (armor || fallback) ? view.getUint32(src + 20) : 0
-          words[dst + 5] = fallback ? 2 : armor ? 1 : 0
+          if (beam) words[dst + 4] = view.getUint32(src + 24)
+          words[dst + 5] = beam ? 3 : fallback ? 2 : armor ? 1 : 0
         }
+        if (!valid || (weighted && view.getUint32(palette + 960, true) !== view.getUint32(record + 52, true))) continue
         for (let j = 0; j < 28; j++) words[matrix / 4 + j] = view.getUint32(constants + j * 4, true)
-        batches.push({ group: fallback ? white.group : material(view, record, true), indexCount, vb, matrix, ib, baseVertex: -first })
+        if (weighted) floats.set([1,0,0,0,0,1,0,0,0,0,1,0],matrix/4+16)
+        batches.push({ stream, armor, beam, group: fallback ? white.group : material(view, record, true), indexCount, vb, matrix, ib, baseVertex: -first })
         cursor = end
         meshes++
         continue
@@ -278,7 +368,10 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
       depthLoadOp: 'clear', depthStoreOp: 'discard' } })
     let activePipeline, activeGroup
     for (const batch of batches) {
-      const nextPipeline = batch.indexCount ? meshPipeline : pipeline
+      // A material pass may precede the color pass, sampling a stale
+      // texture on the same robot stream. It must not write camera depth.
+      if (!batch.armor && armorStreams.has(batch.stream)) continue
+      const nextPipeline = batch.beam ? beamPipeline : batch.indexCount ? meshPipeline : pipeline
       if (activePipeline !== nextPipeline) {
         pass.setPipeline(nextPipeline)
         activePipeline = nextPipeline

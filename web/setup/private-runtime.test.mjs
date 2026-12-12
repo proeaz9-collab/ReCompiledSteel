@@ -10,3 +10,10 @@ test('reject untrusted runtime ZIPs before importing anything', async () => {
   await assert.rejects(verify(new Blob(['untrusted'])), /Play-Lobby/)
   await assert.rejects(verify({ size: 16777217 }), /Play-Lobby/)
 })
+
+test('mesh compatibility leaves all other module versions untouched', async () => {
+  const source = await readFile(new URL('./mesh-compat.mjs', import.meta.url), 'utf8')
+  const adapt = vm.runInNewContext(source + '\nmeshRuntime', { crypto: webcrypto, Blob })
+  const other = new Blob(['different build'])
+  assert.equal(await adapt(other), other)
+})

@@ -103,8 +103,6 @@ footer { padding:28px 0 }
 #remote video { width:100%; aspect-ratio:16/9 }
 #remote canvas { width:100%; height:auto }
 #relay { width:1.2rem; min-height:1.2rem; height:1.2rem; vertical-align:middle }
-#resolution { grid-column:1/-1; display:flex; align-items:center; gap:1rem; flex-wrap:wrap }
-#render-height { padding:.6rem; background:#19191b; color:var(--paper); border:1px solid var(--line); font:inherit }
 
 :root { --accent:#d5f865; --base:#121217; --line:#393941; --muted:#c2c1cb }
 body { background:radial-gradient(ellipse at top right,#313039,transparent 45rem),var(--base) }
@@ -128,8 +126,6 @@ h3 { font-size:1.45rem;color:var(--accent) }
 .brand b,button:not(.secondary),.action:not(.secondary) { color:#141513 }
 #packages button { min-height:48px;font-size:1.3rem }
 #packages #clear-extras { font:700 .78rem system-ui }
-#files,#addons,#keys { padding-top:18px }
-#resolution { margin:8px 0; padding:12px; background:#222229; border-radius:10px }
 #keys { border-top:1px solid var(--line) }
 #lobby,#keys { padding-bottom:20px }
 @media(max-width:850px) {
@@ -171,3 +167,20 @@ h3 { font-size:1.45rem;color:var(--accent) }
   .expanded .controller { --key:34px; gap:3px }
 }
 .expanded>div:not(.stage)>p { display:none }
+
+[data-page]:not(#setup) { padding:24px; background:#1a1a20; border-radius:14px; border:1px solid var(--line) }
+#files { padding-top:14px }
+#current-quality { color:var(--accent); font-weight:650; display:inline-block; margin-top:12px }
+#addons,.presets { display:grid; gap:14px; grid-template-columns:repeat(2,minmax(0,1fr)) }
+#addons>div,#addons>p,.presets label:first-child { grid-column:1/-1 }
+#addons p { margin:8px 0 }
+.presets label { display:grid; grid-template-columns:28px 1fr; align-items:center; padding:18px; gap:5px; border:1px solid #43434d; border-radius:12px; background:#23232c;cursor:pointer }
+.presets input { grid-row:span 2; width:18px;height:18px; margin:0; accent-color:var(--accent) }
+.presets span { color:var(--muted); font-size:.88rem }
+.presets label:has(:checked) { border-color:var(--accent); background:#30342a; color:var(--accent) }
+.presets label:has(:disabled) { cursor:default }
+@media(max-width:640px) {
+  [data-page]:not(#setup) { padding:16px }
+  #addons,.presets { grid-template-columns:minmax(0,1fr) }
+  .presets label { padding:12px }
+}

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#0b0c0e">
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="./setup.css?v=10">
+  <link rel="stylesheet" href="./setup.css?v=12">
   <title>SteelArena-Web · ReCompiled Steel</title>
 </head>
 <body>
@@ -16,11 +16,11 @@
   <main id="top">
     <div class="wrap dashboard">
       <aside aria-label="Розділи">
-        <a href="#setup">Грати</a><a href="#files">Файли гри</a><a href="#lobby">Онлайн</a>
+        <a href="#setup">Грати</a><a href="#lobby">Онлайн</a>
         <a href="#addons">DLC та моди</a><a href="#resolution">Графіка</a><a href="#keys">Керування</a>
       </aside>
       <div class="content">
-      <section id="setup">
+      <section id="setup" data-page>
         <div class="banner"><div class="tag">REAL STEEL &nbsp; / &nbsp; WEBGPU</div>
         <h1>Сталева арена</h1></div>
         <form id="packages">
@@ -32,7 +32,7 @@
             <progress max="1" value="0" aria-label="Підготовка файлів" hidden></progress>
           </div>
           <div class="summary"><h3>Перед стартом</h3>
-            <p id="checklist">Обери файли нижче.</p>
+            <a id="current-quality" href="#resolution"></a><p id="checklist">Обери файли нижче.</p>
             <p>Після старту гра відкриється на весь екран. Натисни Start або Enter на заставці.</p>
           </div>
           <div id="files"><h2>Файли гри</h2>
@@ -43,20 +43,6 @@
           </div>
           <label class="package"><strong>Копія гри</strong><span>Обрати файл</span><input type="file" name="game" required></label>
           <label class="package"><strong>Title Update 3</strong><span>Обрати файл</span><input type="file" name="update" required></label>
-          <label id="resolution">Роздільна здатність гри
-            <select id="render-height">
-              <option value="0">Auto · 360p – 720p</option>
-              <option value="720">1280 × 720</option>
-              <option value="540">960 × 540</option>
-              <option value="360">640 × 360</option>
-            </select>
-          </label>
-          <div id="addons"><h2>DLC та моди</h2>
-            <p>Необов’язково. Додай власні пакети DLC або ZIP з файлами на заміну за шляхами з гри. Останній мод має пріоритет.</p>
-          </div>
-          <label class="package"><strong>DLC · Xbox 360 / ZIP</strong><span>Обрати пакети</span><input type="file" name="addons" multiple></label>
-          <label class="package"><strong>Моди · ZIP</strong><span>Обрати архіви</span><input type="file" name="mods" accept=".zip" multiple></label>
-          <div class="actions"><button class="secondary" type="button" id="clear-extras">Прибрати доповнення</button><a href="#setup">↑ До запуску</a></div>
         </form>
         <section class="player" id="screen" aria-labelledby="screen-title" hidden>
           <div class="player-head"><h3 id="screen-title">Тест екрана</h3><span>WebGPU</span></div>
@@ -67,8 +53,30 @@
           <p id="screen-status" role="status"></p>
         </section>
       </section>
-      <section id="lobby">
-        <h2><i>02</i> Лобі для двох</h2>
+      <section data-page id="resolution" hidden>
+        <h2>Графіка</h2>
+        <p>Вибери якість перед запуском. Вища роздільна здатність потребує потужнішої відеокарти.</p>
+        <div class="presets" role="radiogroup" aria-label="Якість графіки">
+          <label><input type="radio" name="quality" value="0" checked><strong>Автоматично</strong><span>360p – 720p · за частотою кадрів</span></label>
+          <label><input type="radio" name="quality" value="360"><strong>Низька</strong><span>640 × 360</span></label>
+          <label><input type="radio" name="quality" value="540"><strong>Середня</strong><span>960 × 540</span></label>
+          <label><input type="radio" name="quality" value="720"><strong>Висока</strong><span>1280 × 720 · HD</span></label>
+          <label><input type="radio" name="quality" value="1080"><strong>Ультра</strong><span>1920 × 1080 · Full HD</span></label>
+        </div>
+        <p id="quality-info"></p>
+        <a class="action" href="#setup">До гри →</a>
+      </section>
+      <section data-page id="addons" hidden>
+          <div><h2>DLC та моди</h2>
+            <p>Необов’язково. Додай власні пакети DLC або ZIP з файлами на заміну за шляхами з гри. Останній мод має пріоритет.</p>
+          </div>
+          <label class="package"><strong>DLC · Xbox 360 / ZIP</strong><span>Обрати пакети</span><input form="packages" type="file" name="addons" multiple></label>
+          <label class="package"><strong>Моди · ZIP</strong><span>Обрати архіви</span><input form="packages" type="file" name="mods" accept=".zip" multiple></label>
+          <div class="actions"><button class="secondary" type="button" id="clear-extras">Прибрати доповнення</button><a href="#setup">↑ До запуску</a></div>
+        <p id="mod-status" role="status"></p>
+      </section>
+      <section id="lobby" data-page hidden>
+        <h2>Лобі для двох</h2>
         <p>Створи кімнату й надішли посилання другу. Реєстрація не потрібна. Запусти збірку 2P. Коли обоє готові, натисни «Почати спільну гру».</p>
         <div class="panel">
           <label for="endpoint">Сервер лобі</label>
@@ -77,7 +85,7 @@
           <!-- lobby -->
         </div>
       </section>
-      <section id="keys"><h2>Керування</h2>
+      <section id="keys" data-page hidden><h2>Керування</h2>
         <p>P1 · Стрілки, Enter — Start, Z/X/A/S — A/B/X/Y, Q/E — LB/RB, W/R — LT/RT.</p>
         <p>P2 · I/J/K/L, P — Start, V/B/N/M — A/B/X/Y, U/O — LB/RB, Y/H — LT/RT.</p>
         <p>Підключи геймпад і натисни кнопку або увімкни сенсорні кнопки в грі.</p></section>
@@ -85,6 +93,6 @@
       </div>
     </div>
   </main>
-  <script type="module" src="./setup.mjs?v=11"></script>
+  <script type="module" src="./setup.mjs?v=12"></script>
 </body>
 </html>
