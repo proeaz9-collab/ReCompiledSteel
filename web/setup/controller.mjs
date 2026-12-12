@@ -47,7 +47,7 @@ export function attachController(module, panel) {
   })
   panel.append(stats)
   listen(window, 'keydown', event => {
-    if (event.target.closest?.('input, textarea, [contenteditable]') ||
+    if (event.target.closest?.('input, select, textarea, [contenteditable]') ||
         (!module.remote && event.target.closest?.('#lobby'))) return
     if (!pads.some((_, i) => keys[i][event.code]) || event.metaKey || event.ctrlKey || event.altKey) return
     event.preventDefault()

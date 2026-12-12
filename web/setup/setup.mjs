@@ -60,6 +60,8 @@ async function startGuest(files) {
   canvas.replaceWith(fresh)
   canvas = fresh
   configurePlayer()
+  const resolution = document.querySelector('#render-height')
+  resolution.disabled = true
   const runtime = verifiedRuntime ? await openRuntime(verifiedRuntime) : null
   verifiedRuntime = undefined
   if (runtime) window.addEventListener('pagehide', event => {
@@ -120,7 +122,7 @@ async function startGuest(files) {
     try {
       screenStatus.textContent = 'Очікування викликів малювання…'
       let frameListener
-      closeRenderer = await attachLiveRenderer(module, canvas, screenStatus, () => frameListener?.(), runtime?.loader)
+      closeRenderer = await attachLiveRenderer(module, canvas, screenStatus, () => frameListener?.(), runtime?.loader, Number(resolution.value))
       if (stopped) closeRenderer()
       else {
         openScreen.disabled = false
@@ -221,6 +223,7 @@ if (portable) {
 }
 reset()
 function reset() {
+  document.querySelector('#resolution').hidden = !playing()
   ++revision
   worker?.terminate()
   worker = undefined

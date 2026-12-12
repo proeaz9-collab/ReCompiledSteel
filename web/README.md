@@ -132,7 +132,9 @@ The private Wasm module contains translated guest functions. Keep it outside
 the repository and Pages. The browser mounts the extracted files in memory,
 runs the guest entry point and reports swap calls and controller polls.
 The GPU service handles guest synchronization. The live WebGPU path
-renders screen-space quads and indexed triangle strips at 1280×720.
+renders screen-space quads and indexed triangle strips at 1280×720 by default.
+Select 960×540 or 640×360 before Play to reduce fill and readback costs.
+The guest coordinate space and touch mappings stay unchanged.
 The initial 3D path reads stream zero (28 or 32 bytes per vertex), 16-bit
 indices, c54–57 and c74–76 from the guest, and uses a simple textured
 shader with a depth attachment. The title screen, arena and menus are

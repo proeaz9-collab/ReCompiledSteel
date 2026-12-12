@@ -28,7 +28,7 @@ struct Vertex {
   return textureSample(image, linearSampler, v.uv) * v.color;
 }`
 
-export async function attachLiveRenderer(module, canvas, status, onFrame, loader = './load-texture.mjs') {
+export async function attachLiveRenderer(module, canvas, status, onFrame, loader = './load-texture.mjs', height = 720) {
   const { createTextureDecoder } = await import(loader)
   const adapter = await navigator.gpu?.requestAdapter()
   if (!adapter) throw new Error('WebGPU недоступний')
@@ -40,18 +40,22 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
   const readback = software || new URLSearchParams(location.search).has('readback')
   const context = canvas.getContext(readback ? '2d' : 'webgpu')
   const format = readback ? 'rgba8unorm' : navigator.gpu.getPreferredCanvasFormat()
-  canvas.width = 1280
-  canvas.height = 720
+  // The guest coordinate space stays 1280x720. All output widths keep
+  // WebGPU copy rows aligned to 256 bytes, including software readback.
+  if (![360, 540, 720].includes(height)) throw new RangeError('Invalid render height')
+  const width = height * 16 / 9
+  canvas.width = width
+  canvas.height = height
   let target, staging
   if (readback) {
-    target = device.createTexture({ size: [1280, 720], format,
+    target = device.createTexture({ size: [width, height], format,
       usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC })
-    staging = device.createBuffer({ size: 1280 * 720 * 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+    staging = device.createBuffer({ size: width * height * 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
   } else {
     context.configure({ device, format, alphaMode: 'opaque' })
   }
   const program = device.createShaderModule({ code: shader })
-  const depth = device.createTexture({ size: [1280, 720], format: 'depth24plus',
+  const depth = device.createTexture({ size: [width, height], format: 'depth24plus',
     usage: GPUTextureUsage.RENDER_ATTACHMENT }).createView()
   const bindings = device.createBindGroupLayout({ entries: [
     { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: {} },
@@ -246,12 +250,12 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
     }
     pass.end()
     if (readback) encoder.copyTextureToBuffer({ texture: target },
-      { buffer: staging, bytesPerRow: 1280 * 4 }, [1280, 720])
+      { buffer: staging, bytesPerRow: width * 4 }, [width, height])
     device.queue.submit([encoder.finish()])
     if (readback) {
       await staging.mapAsync(GPUMapMode.READ)
       if (closed) return
-      context.putImageData(new ImageData(new Uint8ClampedArray(staging.getMappedRange()), 1280, 720), 0, 0)
+      context.putImageData(new ImageData(new Uint8ClampedArray(staging.getMappedRange()), width, height), 0, 0)
       staging.unmap()
     }
     while (allocated > 64 * 1024 * 1024) {
@@ -266,7 +270,7 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
     ++presented
     if (presented === 1 || now - lastTime >= 1000) {
       const rate = presented === 1 ? '…' : ((presented - lastCount) * 1000 / (now - lastTime)).toFixed(1)
-      status.textContent = `WebGPU · 720p · ${rate} FPS · кадр ${presented} · 3D ${meshes} · текстур ${textures.size}`
+      status.textContent = `WebGPU · ${height}p · ${rate} FPS · кадр ${presented} · 3D ${meshes} · текстур ${textures.size}`
       lastTime = now
       lastCount = presented
     }

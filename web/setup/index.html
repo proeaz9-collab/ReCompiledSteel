@@ -30,6 +30,13 @@
           </div>
           <label class="package"><strong>Копія гри</strong><span>Обрати файл</span><input type="file" name="game" required></label>
           <label class="package"><strong>Title Update 3</strong><span>Обрати файл</span><input type="file" name="update" required></label>
+          <label id="resolution">Роздільна здатність гри
+            <select id="render-height">
+              <option value="720">1280 × 720</option>
+              <option value="540">960 × 540</option>
+              <option value="360">640 × 360</option>
+            </select>
+          </label>
           <button class="action" type="submit" disabled>Перевірити файли</button>
           <output role="status" aria-live="polite"></output>
           <progress max="1" value="0" aria-label="Підготовка файлів" hidden></progress>
@@ -55,6 +62,6 @@
       <footer>RECOMPILED STEEL &nbsp; // &nbsp; BROWSER EDITION</footer>
     </div>
   </main>
-  <script type="module" src="./setup.mjs?v=6"></script>
+  <script type="module" src="./setup.mjs?v=7"></script>
 </body>
 </html>

@@ -111,3 +111,5 @@ footer { padding:28px 0 }
 #remote video { width:100%; aspect-ratio:16/9 }
 #remote canvas { width:100%; height:auto }
 #relay { width:1.2rem; min-height:1.2rem; height:1.2rem; vertical-align:middle }
+#resolution { grid-column:1/-1; display:flex; align-items:center; gap:1rem; flex-wrap:wrap }
+#render-height { padding:.6rem; background:#19191b; color:var(--paper); border:1px solid var(--line); font:inherit }
