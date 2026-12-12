@@ -1,3 +1,11 @@
+# SteelArena-Web
+
+[Open the browser launcher](https://proeaz9-collab.github.io/ReCompiledSteel/) · [Player guide](README.txt) · [Browser source](https://github.com/proeaz9-collab/ReCompiledSteel/tree/browser)
+
+This experimental fork supports local two-player matches and remote play through a separate lobby server. Bring your own game, Title Update 3 and verified 2P runtime. Robot rendering is incomplete. The upstream documentation below describes the native project.
+
+---
+
 <div align="center">
 
 <img src="docs/images/banner.jpg" alt="ReCompiled Steel" width="100%">

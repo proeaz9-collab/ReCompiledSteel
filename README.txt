@@ -1,0 +1,76 @@
+SteelArena-Web
+Experimental browser port of ReCompiled Steel
+
+Start here
+https://proeaz9-collab.github.io/ReCompiledSteel/
+
+This build is for testing. You can reach the menus and start a two-player
+match. Some robot parts and arena surfaces are missing or incorrectly shaded.
+Performance varies, and Safari on iPad has not been verified.
+
+Before you start
+Use a current browser with WebGPU and WebAssembly threads. Start with desktop
+Chrome or Edge and enable hardware acceleration. Close memory-heavy tabs.
+The launcher needs three local files to play.
+
+  1. An original, verified ReCompiled-Steel-2P.zip runtime archive.
+  2. Your Xbox 360 game package.
+  3. Your Title Update 3 package.
+
+Keep the runtime ZIP intact. The other two files may be raw packages or
+separate ZIPs containing one package each. The launcher reads these files
+on your device. The public launcher does not supply the private runtime.
+Without it, use the diagnostic checkbox to check the two game packages.
+
+Launch
+Open the page, choose the runtime, game and update in that order, then wait
+for Play to become available. Leave the resolution on Auto for the first run.
+Press Enter at the title screen. Use the arrow keys to move, Z to confirm
+and X to go back. Trial copies can restrict some modes.
+
+Performance
+Auto adjusts between 360p, 540p and 720p. Choose 360p for slower graphics,
+540p for a balance, or 720p for sharper text. Frames submitted to WebGPU
+are counted separately from guest swap requests. Neither measures latency.
+If the canvas stays black, try adding ?readback to the launcher URL.
+This forces a slower copy through a 2D canvas. Keep the host tab visible.
+
+Local multiplayer
+Select Match Modes, then Multiplayer. At robot selection, press Start on P2.
+Two standard gamepads and on-screen controls are also supported.
+
+             Move         Start   Back        A B X Y   LB RB   LT RT
+Player 1     Arrow keys   Enter   Escape      Z X A S   Q  E    W  R
+Player 2     I J K L      P       Backspace   V B N M   U  O    Y  H
+
+Remote play with a friend
+The host needs the 2P runtime and a compatible HTTPS lobby server. GitHub
+Pages only runs the launcher. There is no shared public lobby by default.
+The guest needs the invite link and a nickname. Audio stays on the host.
+
+  1. Start Play. Enter the trusted server URL under "Сервер лобі".
+  2. Enter a nickname, click "Створити кімнату" and send the link privately.
+  3. The guest enters a nickname and clicks "Приєднатися".
+  4. Both click "Я готовий". The host clicks "Почати спільну гру".
+  5. Choose Multiplayer. The guest presses Enter for P2 Start and uses
+     the Player 1 key layout to control the second robot.
+
+Direct WebRTC may expose your IP address to your friend. If it fails, stop
+sharing and choose "Через сервер лобі" before restarting. This fallback sends
+video and P2 input through the server at up to 24 fps. Only use servers you
+trust. Neither mode sends the game packages. Leave the room to end sharing.
+
+Server operators
+Use the browser branch. In web/ run npm ci and npm start under Node.js 22+.
+Set LOBBY_ORIGINS=https://proeaz9-collab.github.io for this launcher.
+Expose HTTPS at the domain root and support WebSocket upgrades on /room.
+Keep private packages outside the server directory. Limit connections and
+bandwidth at the proxy before inviting a wider audience.
+
+Feedback
+Include your device, OS, browser version, resolution, FPS, mode and the steps
+that reproduce the problem. Never post your runtime ZIP, game files, tokens
+or private invitation links in a bug report.
+
+Based on the ReCompiled Steel community project and ReXGlue.
+This is an unofficial community port.
