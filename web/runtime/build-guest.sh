@@ -44,3 +44,4 @@ printf '%s\0' "$generated"/*.cpp | xargs -0 -n1 -P "${JOBS:-4}" bash -c '
 cp -- "$objects/decoder/"{load-texture.mjs,texture_decoder.mjs,texture_decoder.wasm} \
     "$runtime/../graphics/live.mjs" "$output/"
 printf 'export const includesRuntime = true\nexport const includesGuest = true\n' > "$output/runtime-config.mjs"
+bash "$web/bundle-lobby.sh" "$output"

@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Bundle the same lobby UI into the launcher's existing Pages assets.
+set -euo pipefail
+dir="$(cd -- "$(dirname -- "$0")" && pwd)"
+out="${1:?provide output directory}"
+mkdir -p "$out"
+awk '/<!-- lobby -->/{while ((getline line < file) > 0) {
+  if (line ~ /lobby-end/) break
+  if (copy) print line
+  if (line ~ /lobby-start/) copy=1
+} next} {print}' file="$dir/../public/index.html" "$dir/index.html" > "$out/index.html"
+{
+  cat "$dir/setup.mjs"
+  printf '\n{\n'
+  cat "$dir/../public/lobby.js"
+  printf '\n}\n'
+} > "$out/setup.mjs"
+cp "$dir/setup.css" "$out/"

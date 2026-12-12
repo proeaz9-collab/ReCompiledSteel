@@ -39,8 +39,14 @@ test('two nicknames can share an invite and a third player cannot join', async (
     const hostUpdate = receive(host)
     const joined = receive(guest)
     send(guest, { type: 'join', nickname: 'Нойзі', code: code.toLowerCase() })
-    assert.deepEqual(await joined, { type: 'room', code, nickname: 'Нойзі', players: ['Атом', 'Нойзі'] })
-    assert.deepEqual(await hostUpdate, { type: 'room', code, nickname: 'Атом', players: ['Атом', 'Нойзі'] })
+    assert.deepEqual(await joined, { type: 'room', code, nickname: 'Нойзі', players: ['Атом', 'Нойзі'], ready: [] })
+    assert.deepEqual(await hostUpdate, { type: 'room', code, nickname: 'Атом', players: ['Атом', 'Нойзі'], ready: [] })
+
+    for (const [client, ready, expected] of [[host, true, ['Атом']], [guest, true, ['Атом', 'Нойзі']], [guest, false, ['Атом']]]) {
+      const states = Promise.all([receive(host), receive(guest)])
+      send(client, { type: 'ready', ready })
+      for (const state of await states) assert.deepEqual(state.ready, expected)
+    }
 
     const rejected = receive(third)
     send(third, { type: 'join', nickname: 'Третій', code })
@@ -48,7 +54,9 @@ test('two nicknames can share an invite and a third player cannot join', async (
 
     const departed = receive(host)
     guest.close()
-    assert.deepEqual((await departed).players, ['Атом'])
+    const remaining = await departed
+    assert.deepEqual(remaining.players, ['Атом'])
+    assert.deepEqual(remaining.ready, [])
 
     const hostClosed = once(host, 'close')
     host.close()

@@ -15,7 +15,7 @@ const assets = new Map(await Promise.all(Object.entries(files).map(async ([route
   route, { type, body: await readFile(new URL(`./public/${name}`, import.meta.url)) },
 ])))
 
-export function createLobbyServer() {
+export function createLobbyServer(allowedOrigins = []) {
   const rooms = new Map()
   const server = createServer((request, response) => {
     const asset = assets.get(request.url.split('?')[0])
@@ -43,7 +43,7 @@ export function createLobbyServer() {
       return
     }
     if (request.url !== '/room' || !['http:', 'https:'].includes(origin.protocol) ||
-        origin.host !== request.headers.host || sockets.clients.size >= 512) {
+        (origin.host !== request.headers.host && !allowedOrigins.includes(origin.origin)) || sockets.clients.size >= 512) {
       socket.destroy()
       return
     }
@@ -61,6 +61,7 @@ export function createLobbyServer() {
         code: room.code,
         nickname: player,
         players: [...room.players.values()],
+        ready: [...room.ready],
       })
     }
   }
@@ -74,6 +75,7 @@ export function createLobbyServer() {
 
     function leave() {
       if (!room) return
+      room.ready.clear()
       room.players.delete(client)
       if (room.players.size) update(room)
       else rooms.delete(room.code)
@@ -98,6 +100,15 @@ export function createLobbyServer() {
         send(client, { type: 'left' })
         return
       }
+      if (request?.type === 'ready') {
+        if (room?.players.size !== 2 || typeof request.ready !== 'boolean')
+          return fail('Потрібні двоє гравців.')
+        const name = room.players.get(client)
+        if (request.ready) room.ready.add(name)
+        else room.ready.delete(name)
+        update(room)
+        return
+      }
       if (!['create', 'join'].includes(request?.type) || room) {
         return fail('Спочатку вийди з поточної кімнати або вибери дію.')
       }
@@ -114,7 +125,7 @@ export function createLobbyServer() {
         do {
           code = Array.from({ length: 6 }, () => codeAlphabet[randomInt(codeAlphabet.length)]).join('')
         } while (rooms.has(code))
-        room = { code, players: new Map() }
+        room = { code, players: new Map(), ready: new Set() }
         rooms.set(code, room)
       } else {
         const code = typeof request.code === 'string' ? request.code.trim().toUpperCase() : ''
@@ -152,7 +163,7 @@ export function createLobbyServer() {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const port = Number(process.env.PORT ?? 8080)
-  createLobbyServer().listen(port, process.env.HOST ?? '0.0.0.0', () => {
+  createLobbyServer((process.env.LOBBY_ORIGINS ?? '').split(',')).listen(port, process.env.HOST ?? '0.0.0.0', () => {
     console.log(`Web lobby listening on port ${port}`)
   })
 }

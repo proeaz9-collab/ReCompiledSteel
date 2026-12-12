@@ -2,64 +2,55 @@
 <html lang="uk">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#101010">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b0c0e">
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="./setup.css">
-  <title>ReCompiled Steel — браузерний порт</title>
+  <link rel="stylesheet" href="./setup.css?v=4">
+  <title>ReCompiled Steel — вебарена</title>
 </head>
 <body>
-  <header class="header">
-    <div class="wrap header-inner">
-      <a class="brand" href="#top"><span class="mark" aria-hidden="true">RS</span><span>RECOMPILED STEEL</span></a>
-      <nav aria-label="Навігація">
-        <a href="#setup">Підготовка</a>
-        <a href="#help">Вимоги</a>
-        <a class="action compact" href="#setup">Вибрати файли</a>
-      </nav>
-    </div>
-  </header>
+  <header><div class="wrap bar">
+    <a href="#top" class="brand"><b>RS</b> RECOMPILED STEEL</a>
+    <nav><a href="#setup">Запуск</a><a href="#lobby">Лобі</a><a href="https://github.com/proeaz9-collab/ReCompiledSteel/tree/browser">GitHub</a></nav>
+  </div></header>
   <main id="top">
-    <section class="hero" aria-labelledby="hero-title">
-      <div class="wrap hero-inner">
-        <p class="eyebrow"><span></span>БРАУЗЕРНИЙ ПОРТ</p>
-        <h1 id="hero-title">СТАЛЬ<br><em>НА РИНГУ.</em></h1>
-        <p class="lead">Перевір свою копію Real Steel і Title Update 3 у браузері. Пакети обробляються на твоєму пристрої.</p>
-        <div class="actions">
-          <a class="action" href="#setup">Підготувати гру</a>
-          <a class="action secondary" href="https://github.com/proeaz9-collab/ReCompiledSteel/tree/browser">Вихідний код</a>
-        </div>
-      </div>
-    </section>
-
-    <section class="wrap launch" id="setup" aria-labelledby="setup-title">
-      <div class="section-title">
-        <h2 id="setup-title">Підготуй файли гри</h2>
-        <p>Вибери два пакети Xbox 360 або ZIP-архіви, що містять по одному пакету.</p>
-      </div>
-      <div class="launch-grid">
-        <form class="panel">
-          <label class="package"><span>Копія гри</span><input type="file" name="game" required></label>
-          <label class="package"><span>Title Update 3</span><input type="file" name="update" required></label>
-          <button type="submit" class="action">Перевірити файли</button>
+    <div class="hero"><div class="wrap">
+      <div class="tag">WEBGPU &nbsp; / &nbsp; WASM32</div>
+      <h1>СТАЛЬ<br><em>НА РИНГУ.</em></h1>
+      <div class="actions"><a class="action" href="#setup">До запуску ↓</a><a class="action secondary" href="#lobby">Лобі для двох</a></div>
+    </div></div>
+    <div class="wrap">
+      <section id="setup">
+        <h2><i>01</i> Запуск гри</h2>
+        <p id="hint">Вибери два пакети Xbox 360 або два ZIP з одним пакетом у кожному. Файли обробляються на пристрої.</p>
+        <form id="packages">
+          <label class="package"><strong>Копія гри</strong><span>Обрати файл</span><input type="file" name="game" required></label>
+          <label class="package"><strong>Title Update 3</strong><span>Обрати файл</span><input type="file" name="update" required></label>
+          <button class="action" type="submit" disabled>Перевірити файли</button>
           <output role="status" aria-live="polite"></output>
           <progress max="1" value="0" aria-label="Підготовка файлів" hidden></progress>
         </form>
-        <section class="panel player" id="screen" aria-labelledby="screen-title">
+        <section class="player" id="screen" aria-labelledby="screen-title" hidden>
           <div class="player-head"><h3 id="screen-title">Тест екрана</h3><span>WebGPU</span></div>
           <div class="stage"><canvas width="16" height="16" aria-label="Тестовий кадр WebGPU" hidden></canvas></div>
-          <p>Тестовий кадр доступний після перевірки файлів. Меню та бій ще в розробці.</p>
-          <button id="open-screen" class="action secondary" type="button" disabled>Відкрити тестовий екран</button>
+          <p>Це перевірка графіки. Для гри потрібна локальна збірка.</p>
+          <button id="open-screen" class="action secondary" type="button" disabled>Тест WebGPU</button>
           <p id="screen-status" role="status"></p>
         </section>
-      </div>
-    </section>
-
-    <section class="wrap help" id="help" aria-labelledby="help-title">
-      <h2 id="help-title">Вимоги браузера</h2>
-      <p>Для завантажувача потрібна підтримка потоків WebAssembly. Для тестового екрана також потрібен WebGPU. Якщо вбудований браузер месенджера обмежує ці можливості, відкрий посилання у звичайному браузері.</p>
-    </section>
+      </section>
+      <section id="lobby">
+        <h2><i>02</i> Лобі для двох</h2>
+        <p>Створи кімнату й надішли посилання другу. Реєстрація не потрібна. Синхронізація бою ще в розробці.</p>
+        <div class="panel">
+          <label for="endpoint">Сервер лобі</label>
+          <input id="endpoint" type="url" placeholder="https://…" autocomplete="off" spellcheck="false">
+          <small>Вкажи адресу сервера ReCompiled Steel. GitHub Pages не обслуговує кімнати.</small>
+          <!-- lobby -->
+        </div>
+      </section>
+      <footer>RECOMPILED STEEL &nbsp; // &nbsp; BROWSER EDITION</footer>
+    </div>
   </main>
-  <script type="module" src="./setup.mjs?v=2"></script>
+  <script type="module" src="./setup.mjs?v=4"></script>
 </body>
 </html>

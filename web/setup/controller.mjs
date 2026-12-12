@@ -34,6 +34,7 @@ export function attachController(module, panel) {
   }
   panel.append(controls, stats)
   listen(window, 'keydown', event => {
+    if (event.target.matches?.('input, textarea, [contenteditable]') || event.target.closest?.('#lobby')) return
     if (!keys[event.code] || event.metaKey || event.ctrlKey || event.altKey) return
     event.preventDefault()
     pressed.set(event.code, keys[event.code])

@@ -1,3 +1,7 @@
+const endpoint = document.querySelector('#endpoint')
+const ready = document.querySelector('#ready')
+let isReady = false
+let paired = false
 const form = document.querySelector('#entry')
 const nickname = document.querySelector('#nickname')
 const roomCode = document.querySelector('#room-code')
@@ -20,6 +24,7 @@ function updateActions() {
   join.disabled = pending || !codeFormat.test(roomCode.value)
   create.disabled = pending
   leave.disabled = pending
+  ready.disabled = pending || !paired
 }
 
 const invitedCode = new URL(location.href).searchParams.get('room')?.toUpperCase()
@@ -36,6 +41,8 @@ updateActions()
 function showEntry() {
   form.hidden = false
   room.hidden = true
+  paired = false
+  if (endpoint) endpoint.disabled = false
   nickname.focus()
 }
 
@@ -44,25 +51,52 @@ function showRoom(result) {
   room.hidden = false
   roomCode.value = result.code
   document.querySelector('#display-code').textContent = result.code
-  const link = new URL(location.pathname, location.origin)
+  const link = new URL('/', socket.url)
+  link.protocol = link.protocol === 'wss:' ? 'https:' : 'http:'
+  paired = result.players.length === 2
+  isReady = result.ready.includes(result.nickname)
+  ready.textContent = isReady ? 'Скасувати готовність' : 'Я готовий'
+  ready.setAttribute('aria-pressed', String(isReady))
   link.searchParams.set('room', result.code)
   invite.value = link.href
+  document.querySelector('label[for=invite]').textContent =
+    ['127.0.0.1', 'localhost', '[::1]'].includes(link.hostname)
+      ? 'Локальне посилання діє лише на цьому пристрої' : 'Посилання для друга'
   players.replaceChildren(...result.players.map(name => {
     const item = document.createElement('li')
     item.textContent = name === result.nickname ? `${name} (ти)` : name
+    item.append(result.ready.includes(name) ? ' · Готовий' : ' · Очікує')
     return item
   }))
-  message(result.players.length === 2 ? 'Ви обоє в кімнаті.' : 'Чекаємо на друга.')
+  message(result.ready.length === 2 ? 'Обидва гравці готові.' : paired ? 'Підтвердьте готовність.' : 'Чекаємо на друга.')
 }
 
 function connect(request) {
-  const url = new URL('/room', location.href)
-  url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
-  const client = new WebSocket(url)
+  let client
+  try {
+    const url = new URL('/room', endpoint ? endpoint.value.trim() : location.href)
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error()
+    url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
+    client = new WebSocket(url)
+  } catch {
+    pending = false
+    updateActions()
+    message('Перевір адресу сервера лобі. Для HTTPS потрібне захищене з’єднання.')
+    return
+  }
+  if (endpoint) endpoint.disabled = true
+  const timer = setTimeout(() => client.close(), 12000)
   socket = client
   client.addEventListener('open', () => client.send(JSON.stringify(request)), { once: true })
   client.addEventListener('message', event => {
-    const result = JSON.parse(event.data)
+    clearTimeout(timer)
+    let result
+    try { result = JSON.parse(event.data) } catch { client.close(); return }
+    if (!['room', 'left', 'error'].includes(result?.type)) { client.close(); return }
+    if (result.type === 'room' && (!codeFormat.test(result.code) || !Array.isArray(result.players) || !Array.isArray(result.ready))) {
+      client.close()
+      return
+    }
     pending = false
     if (result.type === 'room') showRoom(result)
     if (result.type === 'left') {
@@ -70,9 +104,17 @@ function connect(request) {
       message('Ти вийшов із кімнати.')
     }
     if (result.type === 'error') message(result.message)
+    if (room.hidden) {
+      if (endpoint) endpoint.disabled = false
+      socket = undefined
+      client.close()
+    }
     updateActions()
   })
   client.addEventListener('close', () => {
+    clearTimeout(timer)
+    if (socket !== client) return
+    if (endpoint) endpoint.disabled = false
     socket = undefined
     pending = false
     if (!room.hidden) showEntry()
@@ -100,6 +142,7 @@ form.addEventListener('submit', event => {
   send({ type, nickname: nickname.value.trim(), code: roomCode.value })
 })
 
+ready.addEventListener('click', () => send({ type: 'ready', ready: !isReady }))
 leave.addEventListener('click', () => send({ type: 'leave' }))
 invite.addEventListener('focus', () => invite.select())
 document.querySelector('#copy').addEventListener('click', async () => {

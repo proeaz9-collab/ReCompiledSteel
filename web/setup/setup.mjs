@@ -1,6 +1,6 @@
 import * as build from './runtime-config.mjs'
 
-const form = document.querySelector('form')
+const form = document.querySelector('#packages')
 const button = form.querySelector('button')
 const screen = document.querySelector('#screen')
 const openScreen = document.querySelector('#open-screen')
@@ -20,7 +20,7 @@ if (includesGuest) {
   openScreen.textContent = 'На весь екран'
   openScreen.hidden = false
   screen.querySelector('p').textContent = 'Експериментальний рендеринг 3D. Стрілки, Enter, Esc, Z/X/A/S, Q/E або стандартний геймпад.'
-  button.textContent = 'Запустити діагностику'
+  button.textContent = 'Play'
 }
 
 async function enableThreadedRuntime() {
@@ -59,6 +59,9 @@ async function startGuest(files) {
     detach?.()
     closeRenderer?.()
     openScreen.disabled = true
+    button.type = 'button'
+    button.textContent = 'Перезавантажити'
+    button.onclick = () => location.reload()
     output.textContent = message
     button.disabled = false
   }
@@ -134,6 +137,7 @@ openScreen.addEventListener('click', async () => {
     openScreen.textContent = document.fullscreenElement || screen.classList.contains('expanded') ? 'Згорнути' : 'На весь екран'
     return
   }
+  for (const input of inputs) input.disabled = true
   openScreen.disabled = true
   button.disabled = true
   screenStatus.textContent = 'Перевірка графіки…'
@@ -146,68 +150,121 @@ openScreen.addEventListener('click', async () => {
     console.error(error)
     screenStatus.textContent = 'Не вдалося відобразити тестовий кадр. Перевір підтримку WebGPU у браузері.'
   } finally {
+    for (const input of inputs) input.disabled = false
     button.disabled = false
     openScreen.disabled = false
   }
 })
 
-form.addEventListener('submit', event => {
-  event.preventDefault()
-  if (button.disabled) return
-  openScreen.disabled = true
-  canvas.hidden = true
-  screenStatus.textContent = ''
-  const files = new FormData(form)
+
+const inputs = [...form.querySelectorAll('input')]
+const endpointField = document.querySelector('#endpoint')
+if (['localhost', '127.0.0.1'].includes(location.hostname)) {
+  endpointField.value = 'http://127.0.0.1:43911'
+  if (includesGuest) endpointField.nextElementSibling.textContent =
+    'Для локального лобі запусти python3 serve.py --lobby (потрібен Node.js). Для запрошення друга вкажи адресу спільного сервера.'
+}
+let prepared
+let busy = false
+let revision = 0
+button.disabled = true
+if (!includesGuest) {
+  document.querySelector('#hint').textContent += ' Ця версія перевіряє пакети та графіку. Для Play потрібна локальна збірка.'
+}
+function reset() {
+  ++revision
   worker?.terminate()
-  worker = new Worker(new URL('./worker.mjs', import.meta.url), { type: 'module' })
+  worker = undefined
+  prepared = undefined
+  button.disabled = true
+  button.textContent = includesGuest ? 'Play' : 'Перевірити файли'
+  openScreen.disabled = true
+  screen.hidden = true
+  canvas.hidden = true
+  progress.hidden = true
+  output.textContent = ''
+}
+
+async function prepare() {
+  if (busy) return
+  reset()
+  if (inputs.some(input => !input.files.length)) return
+  const version = revision
+  const fail = error => {
+    if (version !== revision) return
+    reset()
+    output.textContent = 'Помилка підготовки. ' + error
+    button.textContent = 'Спробувати знову'
+    button.disabled = false
+  }
   output.textContent = 'Підготовка файлів…'
   progress.value = 0
   progress.hidden = false
-  button.disabled = true
-
-  function finish(message) {
-    output.textContent = message
-    progress.hidden = true
-    button.disabled = false
-    worker?.terminate()
-    worker = undefined
-  }
-
-  worker.onmessage = async ({ data }) => {
-    if (data.type === 'progress') {
-      progress.value = data.fraction
-      return
-    }
-    if (data.type === 'ready') {
-      if (loadExecutable) {
-        worker.terminate()
-        worker = undefined
-        if (data.files) {
-          progress.hidden = true
-          output.textContent = 'Запуск гостьового коду…'
-          try {
-            await startGuest(data.files)
-          } catch (error) {
-            finish('Помилка запуску гри. ' + error.message)
-          }
-          return
-        }
-        output.textContent = 'Завантаження виконуваного файлу в ReXGlue…'
-        try {
-          await checkExecutable(data.executable, data.patch)
-          finish('ReXGlue завантажив default.xex і застосував Title Update.')
-          openScreen.disabled = false
-        } catch (error) {
-          finish(`Не вдалося завантажити виконуваний файл. ${error.message}`)
-        }
-      } else {
-        const isolationHint = includesRuntime ? ' Для перевірки запуску відкрий сторінку в браузері з підтримкою потоків WebAssembly та дозволеними service workers.' : ''
-        finish(`Пакети перевірено. default.xex (${data.executableBytes} байтів), default.xexp (${data.patchBytes} байтів).${isolationHint}`)
+  try {
+    worker = new Worker(new URL('./worker.mjs', import.meta.url), { type: 'module' })
+    worker.onerror = () => fail('Не вдалося запустити розпаковувач.')
+    worker.onmessage = async ({ data }) => {
+      if (version !== revision) return
+      if (data.type === 'progress') {
+        progress.value = data.fraction
+        return
       }
-    } else {
-      finish(`Не вдалося підготувати файли. ${data.message}`)
+      worker.terminate()
+      worker = undefined
+      if (data.type !== 'ready') return fail(data.message)
+      progress.hidden = true
+      if (data.files) {
+        if (!navigator.gpu) return fail('Потрібен браузер із WebGPU.')
+        prepared = data.files
+        output.textContent = 'Гру й оновлення підготовлено. Натисни Play.'
+        button.disabled = false
+      } else if (loadExecutable) {
+        output.textContent = 'Перевірка Title Update…'
+        try { await checkExecutable(data.executable, data.patch) }
+        catch (error) { return fail(error.message) }
+        if (version !== revision) return
+        output.textContent = 'ReXGlue завантажив default.xex і застосував Title Update.'
+        button.textContent = 'Тест WebGPU'
+        button.disabled = false
+        openScreen.disabled = false
+      } else {
+        output.textContent = 'Пакети перевірено.' + (includesRuntime ? ' Для запуску потрібна підтримка потоків WebAssembly.' : '')
+      }
     }
+    worker.postMessage({ game: inputs[0].files[0], update: inputs[1].files[0],
+      loadExecutable, loadGuest: includesGuest && loadExecutable })
+  } catch (error) { fail(error.message) }
+}
+
+for (const input of inputs) input.addEventListener('change', () => {
+  const file = input.files[0]
+  input.previousElementSibling.textContent = file?.name ?? 'Обрати файл'
+  input.parentElement.classList.toggle('selected', !!file)
+  prepare()
+})
+
+form.addEventListener('submit', async event => {
+  event.preventDefault()
+  if (busy || button.disabled) return
+  if (!prepared && openScreen.disabled) return prepare()
+  screen.hidden = false
+  screen.scrollIntoView({ block: 'start' })
+  if (!includesGuest) {
+    openScreen.click()
+    return
   }
-  worker.onerror = () => finish('Не вдалося запустити розпаковувач WebAssembly.')
-  worker.postMessage({ game: files.get('game'), update: files.get('update'), loadExecutable, loadGuest: includesGuest && loadExecutable })
+  busy = true
+  button.disabled = true
+  for (const input of inputs) input.disabled = true
+  output.textContent = 'Запуск гри…'
+  const files = prepared
+  prepared = undefined
+  try {
+    await startGuest(files)
+  } catch (error) {
+    output.textContent = 'Помилка запуску гри. ' + error.message
+    button.textContent = 'Перезавантажити'
+    button.disabled = false
+    button.onclick = () => location.reload()
+  }
 })

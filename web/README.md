@@ -307,3 +307,19 @@ translates primitive, blend and depth state for a single color attachment.
 Supply a depth format when the pass has a depth attachment. Culling is
 opt-in and returns null for a draw with both faces culled. Full-frame
 replay still requires automatic vertex layouts and render target mapping.
+
+### Launcher and room setup
+
+The private launcher prepares the two packages when both have been selected.
+Press **Play** to start the guest. Changing a file discards the prepared data.
+Pages runs the package and WebGPU checks only.
+
+Run `python3 serve.py --lobby` in the private output directory with Node.js 22+
+to start the launcher and a loopback lobby on port 43911. Loopback links work
+on the same device only. To invite another device, deploy just the standalone
+lobby behind HTTPS with WebSocket upgrades enabled for /room. Never serve the
+private launcher directory publicly. Set LOBBY_ORIGINS to a comma-separated
+list of exact additional launcher origins, e.g. `http://127.0.0.1:8080,https://proeaz9-collab.github.io`.
+Enter the lobby's HTTPS origin in the launcher. Invites point to the standalone
+lobby. Both players can mark themselves ready. Leaving resets readiness.
+No packages or gameplay inputs are transmitted through the lobby.

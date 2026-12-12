@@ -16,6 +16,7 @@
       <p>Створи кімнату для двох або приєднайся за кодом друга.</p>
     </header>
     <section class="panel" aria-label="Вхід до кімнати">
+      <!-- lobby-start -->
       <form id="entry">
         <label for="nickname">Твій нік</label>
         <input id="nickname" placeholder="Наприклад, Atom" autocomplete="nickname" maxlength="48" required>
@@ -31,6 +32,7 @@
       <div id="room" hidden>
         <h2 id="room-title">Кімната <span id="display-code"></span></h2>
         <ul id="players" aria-label="Гравці"></ul>
+        <button id="ready" type="button" disabled>Я готовий</button>
         <label for="invite">Посилання для друга</label>
         <input id="invite" readonly>
         <div class="actions">
@@ -39,8 +41,9 @@
         </div>
       </div>
       <p id="status" role="status"></p>
+      <!-- lobby-end -->
     </section>
-    <p class="footnote">Кімнати вже працюють. Бої стануть доступні після перенесення рушія в браузер.</p>
+    <p class="footnote">Кімната синхронізує готовність гравців. Мережевий бій ще в розробці.</p>
   </main>
 </body>
 </html>

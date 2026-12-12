@@ -17,7 +17,8 @@ mkdir -p -- "$output_dir"
     -I "$root/tools/setup" "$root/tools/setup/"{install.cpp,stfs.cpp} "$script_dir/installer.cpp" \
     -o "$output_dir/installer.mjs"
 
-cp -- "$script_dir/"{index.html,setup.mjs,setup.css,worker.mjs,arena.webp,display-cyrillic.woff2,display-latin.woff2,font-OFL.txt} "$output_dir/"
+cp -- "$script_dir/"{worker.mjs,arena.webp,display-cyrillic.woff2,display-latin.woff2,font-OFL.txt} "$output_dir/"
+bash "$script_dir/assemble.sh" "$output_dir"
 cp -- "$zip_library/index.min.js" "$output_dir/zip.mjs"
 cp -- "$zip_library/LICENSE" "$output_dir/zip-LICENSE.txt"
 
