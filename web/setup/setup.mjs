@@ -5,14 +5,20 @@ const button = form.querySelector('button')
 const screen = document.querySelector('#screen')
 const openScreen = document.querySelector('#open-screen')
 const screenStatus = document.querySelector('#screen-status')
-const canvas = screen.querySelector('canvas')
+let canvas = screen.querySelector('canvas')
 const output = document.querySelector('output')
 const progress = document.querySelector('progress')
 let worker
 const { includesRuntime, includesGuest } = build
 const loadExecutable = includesRuntime && await enableThreadedRuntime()
 
-if (includesGuest) {
+const diagnostic = document.querySelector('#diagnostic')
+const runtimePackage = document.querySelector('#runtime-package')
+const runtimeInput = form.elements.runtime
+const portable = includesRuntime && !includesGuest
+const playing = () => includesGuest || (portable && !diagnostic.checked)
+let verifiedRuntime
+function configurePlayer() {
   document.querySelector('#screen-title').textContent = 'Керування'
   screen.querySelector('span').textContent = 'Wasm32'
   screen.querySelector('.stage').classList.add('live')
@@ -49,8 +55,18 @@ async function enableThreadedRuntime() {
 }
 
 async function startGuest(files) {
-  const { default: boot } = await import('./guest.mjs')
-  const { attachController } = await import('./controller.mjs')
+  // A previous diagnostic may have claimed the canvas with another context.
+  const fresh = canvas.cloneNode(false)
+  canvas.replaceWith(fresh)
+  canvas = fresh
+  configurePlayer()
+  const runtime = verifiedRuntime ? await openRuntime(verifiedRuntime) : null
+  verifiedRuntime = undefined
+  if (runtime) window.addEventListener('pagehide', event => {
+    if (!event.persisted) runtime.release()
+  })
+  const { default: boot } = await import(runtime?.guest ?? './guest.mjs')
+  const { attachController } = await import(runtime?.controller ?? './controller.mjs')
   let detach
   let closeRenderer
   let stopped = false
@@ -66,6 +82,7 @@ async function startGuest(files) {
     button.disabled = false
   }
   const module = await boot({
+    ...runtime?.options,
     preRun: [({ FS }) => {
       FS.mkdir('/user')
       for (const { path, bytes } of files) {
@@ -92,7 +109,7 @@ async function startGuest(files) {
     button.onclick = () => location.reload()
     try {
       screenStatus.textContent = 'Очікування викликів малювання…'
-      const { attachLiveRenderer } = await import('./live.mjs')
+      const { attachLiveRenderer } = await import(runtime?.live ?? './live.mjs')
       closeRenderer = await attachLiveRenderer(module, canvas, screenStatus)
       if (stopped) closeRenderer()
       else openScreen.disabled = false
@@ -130,13 +147,14 @@ async function checkExecutable(executable, patch) {
 }
 
 openScreen.addEventListener('click', async () => {
-  if (includesGuest) {
+  if (playing()) {
     if (document.fullscreenElement) await document.exitFullscreen()
     else if (screen.requestFullscreen) await screen.requestFullscreen().catch(() => screen.classList.toggle('expanded'))
     else screen.classList.toggle('expanded')
     openScreen.textContent = document.fullscreenElement || screen.classList.contains('expanded') ? 'Згорнути' : 'На весь екран'
     return
   }
+  diagnostic.disabled = true
   for (const input of inputs) input.disabled = true
   openScreen.disabled = true
   button.disabled = true
@@ -150,6 +168,7 @@ openScreen.addEventListener('click', async () => {
     console.error(error)
     screenStatus.textContent = 'Не вдалося відобразити тестовий кадр. Перевір підтримку WebGPU у браузері.'
   } finally {
+    diagnostic.disabled = false
     for (const input of inputs) input.disabled = false
     button.disabled = false
     openScreen.disabled = false
@@ -157,7 +176,7 @@ openScreen.addEventListener('click', async () => {
 })
 
 
-const inputs = [...form.querySelectorAll('input')]
+const inputs = [...form.querySelectorAll('input[type=file]')]
 const endpointField = document.querySelector('#endpoint')
 if (['localhost', '127.0.0.1'].includes(location.hostname)) {
   endpointField.value = 'http://127.0.0.1:43911'
@@ -168,16 +187,23 @@ let prepared
 let busy = false
 let revision = 0
 button.disabled = true
-if (!includesGuest) {
-  document.querySelector('#hint').textContent += ' Ця версія перевіряє пакети та графіку. Для Play потрібна локальна збірка.'
+if (portable) {
+  document.querySelector('#mode').hidden = false
+  document.querySelector('#hint').textContent += ' Для Play також вибери приватний ZIP зі збіркою без розпакування.'
+  diagnostic.addEventListener('change', () => {
+    runtimePackage.hidden = diagnostic.checked
+    prepare()
+  })
 }
+reset()
 function reset() {
   ++revision
   worker?.terminate()
   worker = undefined
   prepared = undefined
+  verifiedRuntime = undefined
   button.disabled = true
-  button.textContent = includesGuest ? 'Play' : 'Перевірити файли'
+  button.textContent = playing() ? 'Play' : 'Перевірити файли'
   openScreen.disabled = true
   screen.hidden = true
   canvas.hidden = true
@@ -188,7 +214,15 @@ function reset() {
 async function prepare() {
   if (busy) return
   reset()
-  if (inputs.some(input => !input.files.length)) return
+  if (!form.elements.game.files.length || !form.elements.update.files.length) return
+  if (playing() && !loadExecutable) {
+    output.textContent = 'Потрібна підтримка потоків WebAssembly. Відкрий сторінку у звичайному браузері.'
+    return
+  }
+  if (portable && playing() && !runtimeInput.files.length) {
+    output.textContent = 'Додай ZIP модуля запуску або вибери режим перевірки.'
+    return
+  }
   const version = revision
   const fail = error => {
     if (version !== revision) return
@@ -201,6 +235,11 @@ async function prepare() {
   progress.value = 0
   progress.hidden = false
   try {
+    if (portable && playing()) {
+      const verified = await verifyRuntime(runtimeInput.files[0])
+      if (version !== revision) return
+      verifiedRuntime = verified
+    }
     worker = new Worker(new URL('./worker.mjs', import.meta.url), { type: 'module' })
     worker.onerror = () => fail('Не вдалося запустити розпаковувач.')
     worker.onmessage = async ({ data }) => {
@@ -231,8 +270,8 @@ async function prepare() {
         output.textContent = 'Пакети перевірено.' + (includesRuntime ? ' Для запуску потрібна підтримка потоків WebAssembly.' : '')
       }
     }
-    worker.postMessage({ game: inputs[0].files[0], update: inputs[1].files[0],
-      loadExecutable, loadGuest: includesGuest && loadExecutable })
+    worker.postMessage({ game: form.elements.game.files[0], update: form.elements.update.files[0],
+      loadExecutable, loadGuest: playing() && loadExecutable })
   } catch (error) { fail(error.message) }
 }
 
@@ -249,11 +288,12 @@ form.addEventListener('submit', async event => {
   if (!prepared && openScreen.disabled) return prepare()
   screen.hidden = false
   screen.scrollIntoView({ block: 'start' })
-  if (!includesGuest) {
+  if (!playing()) {
     openScreen.click()
     return
   }
   busy = true
+  diagnostic.disabled = true
   button.disabled = true
   for (const input of inputs) input.disabled = true
   output.textContent = 'Запуск гри…'

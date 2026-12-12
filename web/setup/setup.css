@@ -102,3 +102,7 @@ footer { padding:28px 0 }
 .player:fullscreen, .player.expanded { position: fixed; inset: 0; z-index: 10; background: #090909; overflow: auto; }
 .player:is(:fullscreen, .expanded) .stage { width: min(100%, 125vh); margin: 0 auto; }
 .player:is(:fullscreen, .expanded) .player-head, .player:is(:fullscreen, .expanded) > p:first-of-type { display: none; }
+
+#mode { grid-column:1/-1; min-width:0 }
+#mode > label:first-child { display:flex; gap:8px; align-items:center; margin-bottom:14px }
+#diagnostic { accent-color:var(--accent); width:18px; height:18px }

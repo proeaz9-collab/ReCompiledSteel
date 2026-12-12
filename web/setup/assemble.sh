@@ -10,6 +10,7 @@ awk '/<!-- lobby -->/{while ((getline line < file) > 0) {
   if (line ~ /lobby-start/) copy=1
 } next} {print}' file="$dir/../public/index.html" "$dir/index.html" > "$out/index.html"
 {
+  cat "$dir/private-runtime.mjs"
   cat "$dir/setup.mjs"
   printf '\n{\n'
   cat "$dir/../public/lobby.js"

@@ -310,9 +310,12 @@ replay still requires automatic vertex layouts and render target mapping.
 
 ### Launcher and room setup
 
-The private launcher prepares the two packages when both have been selected.
+The launcher prepares packages after file selection.
 Press **Play** to start the guest. Changing a file discards the prepared data.
-Pages runs the package and WebGPU checks only.
+Pages also requires the original private ReCompiled-Steel-Play-Lobby.zip for Play.
+The loader pins its SHA-256 before extracting any modules, keeps the archive in memory
+and launches the workers from local blob URLs. Never upload this ZIP to Pages.
+Select the diagnostic checkbox to test packages and WebGPU without a guest archive.
 
 Run `python3 serve.py --lobby` in the private output directory with Node.js 22+
 to start the launcher and a loopback lobby on port 43911. Loopback links work

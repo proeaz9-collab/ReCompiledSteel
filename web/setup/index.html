@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#0b0c0e">
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="./setup.css?v=4">
+  <link rel="stylesheet" href="./setup.css?v=5">
   <title>ReCompiled Steel — вебарена</title>
 </head>
 <body>
@@ -24,6 +24,10 @@
         <h2><i>01</i> Запуск гри</h2>
         <p id="hint">Вибери два пакети Xbox 360 або два ZIP з одним пакетом у кожному. Файли обробляються на пристрої.</p>
         <form id="packages">
+          <div id="mode" hidden>
+            <label><input id="diagnostic" type="checkbox"> Лише перевірити файли й WebGPU</label>
+            <label id="runtime-package" class="package"><strong>Модуль запуску · ZIP</strong><span>ReCompiled-Steel-Play-Lobby.zip</span><input type="file" name="runtime" accept=".zip"></label>
+          </div>
           <label class="package"><strong>Копія гри</strong><span>Обрати файл</span><input type="file" name="game" required></label>
           <label class="package"><strong>Title Update 3</strong><span>Обрати файл</span><input type="file" name="update" required></label>
           <button class="action" type="submit" disabled>Перевірити файли</button>
@@ -51,6 +55,6 @@
       <footer>RECOMPILED STEEL &nbsp; // &nbsp; BROWSER EDITION</footer>
     </div>
   </main>
-  <script type="module" src="./setup.mjs?v=4"></script>
+  <script type="module" src="./setup.mjs?v=5"></script>
 </body>
 </html>
