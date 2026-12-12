@@ -56,7 +56,7 @@ function bufferPackageReads(fileSystem) {
   }
 }
 
-self.onmessage = async ({ data: { game, update, loadExecutable } }) => {
+self.onmessage = async ({ data: { game, update, loadExecutable, loadGuest } }) => {
   try {
     const basePackage = await openPackage(game)
     const updatePackage = await openPackage(update)
@@ -79,7 +79,21 @@ self.onmessage = async ({ data: { game, update, loadExecutable } }) => {
 
     const executableBytes = FS.stat('/installed/game/default.xex').size
     const patchBytes = FS.stat('/installed/game/default.xexp').size
-    if (loadExecutable) {
+    if (loadGuest) {
+      const files = []
+      function collect(path) {
+        if (FS.isDir(FS.stat(path).mode)) {
+          for (const name of FS.readdir(path)) {
+            if (name !== '.' && name !== '..') collect(path + '/' + name)
+          }
+        } else {
+          files.push({ path, bytes: FS.readFile(path) })
+        }
+      }
+      collect('/installed/game')
+      collect('/installed/tu')
+      self.postMessage({ type: 'ready', files }, files.map(file => file.bytes.buffer))
+    } else if (loadExecutable) {
       const executable = FS.readFile('/installed/game/default.xex')
       const patch = FS.readFile('/installed/game/default.xexp')
       self.postMessage({ type: 'ready', executable, patch }, [executable.buffer, patch.buffer])

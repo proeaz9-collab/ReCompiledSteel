@@ -13,22 +13,45 @@ diff --git a/CMakeLists.txt b/CMakeLists.txt
  if(REXGLUE_ENABLE_TRACY)
      add_compile_definitions($<$<NOT:$<CONFIG:Release>>:REXGLUE_ENABLE_PROFILING>)
 diff --git a/include/rex/system/xmemory.h b/include/rex/system/xmemory.h
+index 0c39a42..ce64e2c 100644
 --- a/include/rex/system/xmemory.h
 +++ b/include/rex/system/xmemory.h
-@@ -21,6 +21,12 @@
- #include <rex/ppc/func.h>  // PPCFunc type
+@@ -22,6 +22,12 @@
  #include <rex/system/mmio_handler.h>
  #include <rex/thread/mutex.h>
-+
+
 +#if defined(REXGLUE_WEB_GUEST_MEMORY)
 +namespace realsteel::web {
 +class GuestMemory;
 +}
 +#endif
-
++
  namespace rex::stream {
  class ByteStream;
-@@ -153,7 +159,11 @@
+ }  // namespace rex::stream
+@@ -50,12 +56,21 @@ constexpr u32 PhysicalHostOffset([[maybe_unused]] u32 guest_addr) noexcept {
+
+ namespace rex::memory {
+
++#if defined(REXGLUE_WEB_GUEST_MEMORY)
++u8* PagedGuestPtr(u8* base, u32 address) noexcept;
++u32 PagedGuestAddress(u8* base, const void* pointer) noexcept;
++#endif
++
+ /// Lightweight guest-to-host pointer translation using the memory base.
+ /// For hooks and kernel code operating with the base pointer directly.
+ /// Same raw arithmetic as recompiled code; no Memory* or heap lookup needed.
+ template <typename T = u8*>
+ inline T GuestPtr(u8* base, u32 guest_address) noexcept {
++#if defined(REXGLUE_WEB_GUEST_MEMORY)
++  return reinterpret_cast<T>(PagedGuestPtr(base, guest_address));
++#else
+   return reinterpret_cast<T>(base + guest_address + detail::PhysicalHostOffset(guest_address));
++#endif
+ }
+
+ class Memory;
+@@ -153,7 +168,11 @@ class BaseHeap {
 
    template <typename T = uint8_t*>
    inline T TranslateRelative(size_t relative_address) const {
@@ -40,7 +63,7 @@ diff --git a/include/rex/system/xmemory.h b/include/rex/system/xmemory.h
    }
 
    // Disposes and decommits all memory and clears the page table.
-@@ -259,6 +269,12 @@
+@@ -259,6 +278,12 @@ class BaseHeap {
                    uint32_t heap_size, uint32_t page_size, uint32_t host_address_offset = 0);
 
    memory::Memory* memory_;
@@ -53,7 +76,7 @@ diff --git a/include/rex/system/xmemory.h b/include/rex/system/xmemory.h
    uint8_t* membase_;
    HeapType heap_type_;
    uint32_t heap_base_;
-@@ -385,12 +401,16 @@
+@@ -385,12 +410,16 @@ class Memory {
    // Note that the contents at the specified host address are big-endian.
    template <typename T = uint8_t*>
    inline T TranslateVirtual(uint32_t guest_address) const {
@@ -70,7 +93,7 @@ diff --git a/include/rex/system/xmemory.h b/include/rex/system/xmemory.h
    }
 
    // Base address of physical memory in the host address space.
-@@ -402,12 +422,21 @@
+@@ -402,13 +431,22 @@ class Memory {
    // Note that the contents at the specified host address are big-endian.
    template <typename T = uint8_t*>
    inline T TranslatePhysical(uint32_t guest_address) const {
@@ -84,15 +107,16 @@ diff --git a/include/rex/system/xmemory.h b/include/rex/system/xmemory.h
    // Translates a host address to a guest virtual address.
    // Note that the contents at the returned host address are big-endian.
    uint32_t HostToGuestVirtual(const void* host_address) const;
-+
+
 +  uint8_t* codegen_base() const;
 +#if defined(REXGLUE_WEB_GUEST_MEMORY)
 +  uint8_t* TranslatePaged(uint32_t guest_address, uint32_t size) const;
 +#endif
-
++
    // Returns the guest physical address for the guest virtual address, or
    // UINT32_MAX if it can't be obtained.
-@@ -572,6 +601,9 @@
+   uint32_t GetPhysicalAddress(uint32_t address) const;
+@@ -572,6 +610,9 @@ class Memory {
        std::unique_lock<std::recursive_mutex> global_lock_locked_once, void* context,
        void* host_address, bool is_write);
 
@@ -142,20 +166,21 @@ diff --git a/src/system/function_dispatcher.cpp b/src/system/function_dispatcher
    ctx->lr = previous_lr;
    ctx->r1.u64 += 64 + 112;
 diff --git a/src/system/xmemory.cpp b/src/system/xmemory.cpp
+index 76cc877..860fc0b 100644
 --- a/src/system/xmemory.cpp
 +++ b/src/system/xmemory.cpp
-@@ -12,6 +12,10 @@
- #include <algorithm>
+@@ -13,6 +13,10 @@
  #include <cstring>
  #include <utility>
-+
+
 +#if defined(REXGLUE_WEB_GUEST_MEMORY)
 +#include "guest_memory.h"
 +#endif
-
++
  #if REX_PLATFORM_MAC
  #include <sys/mman.h>
-@@ -132,6 +136,9 @@
+ #endif
+@@ -132,6 +136,9 @@ Memory::~Memory() {
  }
 
  bool Memory::Initialize() {
@@ -165,7 +190,7 @@ diff --git a/src/system/xmemory.cpp b/src/system/xmemory.cpp
    file_name_ = fmt::format("xenia_memory_{}", chrono::Clock::QueryHostTickCount());
 
    // Create main page file-backed mapping. This is all reserved but
-@@ -181,6 +188,8 @@
+@@ -181,6 +188,8 @@ bool Memory::Initialize() {
                reinterpret_cast<uintptr_t>(virtual_membase_),
                reinterpret_cast<uintptr_t>(physical_membase_));
 
@@ -174,7 +199,7 @@ diff --git a/src/system/xmemory.cpp b/src/system/xmemory.cpp
    // Prepare virtual heaps.
    heaps_.v00000000.Initialize(this, virtual_membase_, memory::HeapType::kGuestVirtual, 0x00000000,
                                0x40000000, 4096);
-@@ -216,16 +225,23 @@
+@@ -216,16 +225,23 @@ bool Memory::Initialize() {
                                memory::kMemoryAllocationReserve | memory::kMemoryAllocationCommit,
                                memory::kMemoryProtectRead | memory::kMemoryProtectWrite);
 
@@ -198,7 +223,7 @@ diff --git a/src/system/xmemory.cpp b/src/system/xmemory.cpp
    if (!mmio_handler_) {
      REXSYS_ERROR("Unable to install MMIO handlers");
      assert_always();
-@@ -247,7 +263,9 @@
+@@ -247,7 +263,9 @@ bool Memory::Initialize() {
                           &unknown_xex_range);
 
    uint32_t value_to_write = rex::byte_swap(uint32_t(0x2a6e3f38));
@@ -209,7 +234,7 @@ diff --git a/src/system/xmemory.cpp b/src/system/xmemory.cpp
 
    return true;
  }
-@@ -438,7 +456,24 @@
+@@ -438,7 +456,33 @@ VirtualHeap* Memory::GetPhysicalHeap() {
    return &heaps_.physical;
  }
 
@@ -222,6 +247,15 @@ diff --git a/src/system/xmemory.cpp b/src/system/xmemory.cpp
 +}
 +
 +#if defined(REXGLUE_WEB_GUEST_MEMORY)
++u8* PagedGuestPtr(u8* base, u32 address) noexcept {
++  return reinterpret_cast<realsteel::web::GuestMemory*>(base)->MappedPointer(address, 1);
++}
++
++u32 PagedGuestAddress(u8* base, const void* pointer) noexcept {
++  if (!pointer) return 0;
++  return reinterpret_cast<realsteel::web::GuestMemory*>(base)->GuestAddress(pointer).value_or(UINT32_MAX);
++}
++
 +uint8_t* Memory::TranslatePaged(uint32_t address, uint32_t size) const {
 +  return paged_memory_->MappedPointer(address, size);
 +}
@@ -234,7 +268,7 @@ diff --git a/src/system/xmemory.cpp b/src/system/xmemory.cpp
    size_t virtual_address =
        reinterpret_cast<size_t>(host_address) - reinterpret_cast<size_t>(virtual_membase_);
    uint32_t vE0000000_host_offset = heaps_.vE0000000.host_address_offset();
-@@ -448,6 +483,7 @@
+@@ -448,6 +492,7 @@ uint32_t Memory::HostToGuestVirtual(const void* host_address) const {
      virtual_address -= vE0000000_host_offset;
    }
    return uint32_t(virtual_address);
@@ -242,7 +276,7 @@ diff --git a/src/system/xmemory.cpp b/src/system/xmemory.cpp
  }
 
  uint32_t Memory::HostToGuestVirtualThunk(const void* context, const void* host_address) {
-@@ -503,6 +539,7 @@
+@@ -503,6 +548,7 @@ uint32_t Memory::SearchAligned(uint32_t start, uint32_t end, const uint32_t* val
  bool Memory::AddVirtualMappedRange(uint32_t virtual_address, uint32_t mask, uint32_t size,
                                     void* context, runtime::MMIOReadCallback read_callback,
                                     runtime::MMIOWriteCallback write_callback) {
@@ -250,7 +284,7 @@ diff --git a/src/system/xmemory.cpp b/src/system/xmemory.cpp
    // AllocFixed rejects requests that don't cover whole host pages, so that a
    // guest heap can never widen an mprotect over a neighbouring guest page that
    // shares the host page. An MMIO window has no such neighbours - it owns its
-@@ -523,6 +560,7 @@
+@@ -523,6 +569,7 @@ bool Memory::AddVirtualMappedRange(uint32_t virtual_address, uint32_t mask, uint
    }
    // The MMIO registration keeps the caller's original size - only the host
    // reservation is rounded.
@@ -258,7 +292,7 @@ diff --git a/src/system/xmemory.cpp b/src/system/xmemory.cpp
    return mmio_handler_->RegisterRange(virtual_address, mask, size, context, read_callback,
                                        write_callback);
  }
-@@ -770,6 +808,9 @@
+@@ -770,6 +817,9 @@ bool Memory::Save(stream::ByteStream* stream) {
  }
 
  bool Memory::Restore(stream::ByteStream* stream) {
@@ -268,7 +302,7 @@ diff --git a/src/system/xmemory.cpp b/src/system/xmemory.cpp
    REXSYS_DEBUG("Restoring memory...");
    heaps_.v00000000.Restore(stream);
    heaps_.v40000000.Restore(stream);
-@@ -778,6 +819,7 @@
+@@ -778,6 +828,7 @@ bool Memory::Restore(stream::ByteStream* stream) {
    heaps_.physical.Restore(stream);
 
    return true;
@@ -276,7 +310,7 @@ diff --git a/src/system/xmemory.cpp b/src/system/xmemory.cpp
  }
 
  //=============================================================================
-@@ -915,6 +957,9 @@
+@@ -915,6 +966,9 @@ std::unique_lock<std::recursive_mutex> BaseHeap::AcquireHostPageReconcileLock()
  }
 
  bool BaseHeap::SyncHostPageAccess(uint32_t start_page_number, uint32_t end_page_number) {
@@ -286,7 +320,7 @@ diff --git a/src/system/xmemory.cpp b/src/system/xmemory.cpp
    const uint32_t host_page_size = memory_->system_page_size_;
    if (page_size_ >= host_page_size) {
      return true;
-@@ -1026,6 +1071,7 @@
+@@ -1026,6 +1080,7 @@ bool BaseHeap::SyncHostPageAccess(uint32_t start_page_number, uint32_t end_page_
      run_access = access;
    }
    return flush_run(host_page_last);
@@ -294,7 +328,7 @@ diff --git a/src/system/xmemory.cpp b/src/system/xmemory.cpp
  }
 
  void BaseHeap::Initialize(memory::Memory* memory, uint8_t* membase, HeapType heap_type,
-@@ -1044,7 +1090,24 @@
+@@ -1044,7 +1099,24 @@ void BaseHeap::Initialize(memory::Memory* memory, uint8_t* membase, HeapType hea
    unreserved_page_count_ = uint32_t(page_table_.size());
  }
 
@@ -319,7 +353,7 @@ diff --git a/src/system/xmemory.cpp b/src/system/xmemory.cpp
    // Walk table and release all regions.
    for (uint32_t page_number = 0; page_number < page_table_.size(); ++page_number) {
      auto& page_entry = page_table_[page_number];
-@@ -1054,6 +1117,7 @@
+@@ -1054,6 +1126,7 @@ void BaseHeap::Dispose() {
        page_number += page_entry.region_page_count;
      }
    }
@@ -327,7 +361,7 @@ diff --git a/src/system/xmemory.cpp b/src/system/xmemory.cpp
  }
 
  void BaseHeap::DumpMap() {
-@@ -1341,6 +1405,12 @@
+@@ -1341,6 +1414,12 @@ bool BaseHeap::AllocFixed(uint32_t base_address, uint32_t size, uint32_t alignme
    }
 
    // Allocate from host.
@@ -340,7 +374,7 @@ diff --git a/src/system/xmemory.cpp b/src/system/xmemory.cpp
    if (allocation_type == memory::kMemoryAllocationReserve) {
      // Reserve is not needed, as we are mapped already.
    } else if (page_size_ >= memory_->system_page_size_) {
-@@ -1356,6 +1426,7 @@
+@@ -1356,6 +1435,7 @@ bool BaseHeap::AllocFixed(uint32_t base_address, uint32_t size, uint32_t alignme
      }
    }
 
@@ -348,7 +382,7 @@ diff --git a/src/system/xmemory.cpp b/src/system/xmemory.cpp
    // Set page state.
    for (uint32_t page_number = start_page_number; page_number <= end_page_number; ++page_number) {
      auto& page_entry = page_table_[page_number];
-@@ -1504,6 +1575,12 @@
+@@ -1504,6 +1584,12 @@ bool BaseHeap::AllocRange(uint32_t low_address, uint32_t high_address, uint32_t
    }
 
    // Allocate from host.
@@ -361,7 +395,7 @@ diff --git a/src/system/xmemory.cpp b/src/system/xmemory.cpp
    if (allocation_type == memory::kMemoryAllocationReserve) {
      // Reserve is not needed, as we are mapped already.
    } else if (page_size_ >= memory_->system_page_size_) {
-@@ -1519,6 +1596,7 @@
+@@ -1519,6 +1605,7 @@ bool BaseHeap::AllocRange(uint32_t low_address, uint32_t high_address, uint32_t
      }
    }
 
@@ -369,7 +403,7 @@ diff --git a/src/system/xmemory.cpp b/src/system/xmemory.cpp
    // Set page state.
    for (uint32_t page_number = start_page_number; page_number <= end_page_number; ++page_number) {
      auto& page_entry = page_table_[page_number];
-@@ -1613,6 +1691,12 @@
+@@ -1613,6 +1700,12 @@ bool BaseHeap::Release(uint32_t base_address, uint32_t* out_region_size) {
      PLOGE("BaseHeap::Release failed due to host VirtualFree failure");
      return false;
    }*/
@@ -382,7 +416,7 @@ diff --git a/src/system/xmemory.cpp b/src/system/xmemory.cpp
    // Instead, we just protect it, if we can.
    if (page_size_ == rex::memory::page_size() ||
        ((base_page_entry.region_page_count << page_size_shift_) % rex::memory::page_size() == 0 &&
-@@ -1629,6 +1713,7 @@
+@@ -1629,6 +1722,7 @@ bool BaseHeap::Release(uint32_t base_address, uint32_t* out_region_size) {
      }
    }
 
@@ -390,7 +424,7 @@ diff --git a/src/system/xmemory.cpp b/src/system/xmemory.cpp
    // Perform table change.
    uint32_t end_page_number = base_page_number + base_page_entry.region_page_count - 1;
    for (uint32_t page_number = base_page_number; page_number <= end_page_number; ++page_number) {
-@@ -1698,6 +1783,9 @@
+@@ -1698,6 +1792,9 @@ bool BaseHeap::Protect(uint32_t address, uint32_t size, uint32_t protect, uint32
      }
    }
 
@@ -400,7 +434,7 @@ diff --git a/src/system/xmemory.cpp b/src/system/xmemory.cpp
    // Change host protection directly when guest pages are at least as large as
    // host pages. Smaller guest pages are reconciled after the page table update.
    if (page_size_ >= memory_->system_page_size_) {
-@@ -1719,6 +1807,7 @@
+@@ -1719,6 +1816,7 @@ bool BaseHeap::Protect(uint32_t address, uint32_t size, uint32_t protect, uint32
      }
    }
 
@@ -420,3 +454,43 @@ diff --git a/src/system/xthread.cpp b/src/system/xthread.cpp
 
    // Pass arguments in r3, r4, ... per PPC calling convention
    if (args.size() > 0)
+diff --git a/include/rex/ppc/function.h b/include/rex/ppc/function.h
+index 611a52f..67d9965 100644
+--- a/include/rex/ppc/function.h
++++ b/include/rex/ppc/function.h
+@@ -304,9 +304,13 @@ struct ArgTranslator {
+     } else if constexpr (std::is_null_pointer_v<T>) {
+       SetIntegerArgumentValue(ctx, base, idx, 0);
+     } else if constexpr (std::is_pointer_v<T>) {
++#if defined(REXGLUE_WEB_GUEST_MEMORY)
++      SetIntegerArgumentValue(ctx, base, idx, rex::memory::PagedGuestAddress(base, value));
++#else
+       SetIntegerArgumentValue(ctx, base, idx,
+                               static_cast<uint32_t>(reinterpret_cast<uintptr_t>(value) -
+                                                     reinterpret_cast<uintptr_t>(base)));
++#endif
+     } else {
+       SetIntegerArgumentValue(ctx, base, idx, value);
+     }
+@@ -419,8 +423,12 @@ __attribute__((noinline)) void HostToGuestFunction(PPCContext& ctx, uint8_t* bas
+
+     if constexpr (std::is_pointer<ret_t>()) {
+       if (v != nullptr) {
++#if defined(REXGLUE_WEB_GUEST_MEMORY)
++        ctx.r3.u64 = rex::memory::PagedGuestAddress(base, v);
++#else
+         ctx.r3.u64 =
+             static_cast<uint32_t>(reinterpret_cast<size_t>(v) - reinterpret_cast<size_t>(base));
++#endif
+       } else {
+         ctx.r3.u64 = 0;
+       }
+@@ -459,7 +467,7 @@ T GuestToHostFunction(const TFunction& func, TArgs&&... argv) {
+       return T{};
+     }
+   }
+-  uint8_t* base = ks->memory()->virtual_membase();
++  uint8_t* base = ks->memory()->codegen_base();
+
+   PPCContext newCtx{};
+   newCtx.r1 = currentCtx->r1;

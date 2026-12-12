@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+runtime="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+src="$runtime/../../src"
+sdk="$(cd -- "${1:?Provide the patched wasm32 SDK checkout}" && pwd)"
+ffmpeg="$(cd -- "${2:?Provide the wasm32 FFmpeg directory}" && pwd)"
+generated="$(cd -- "${3:?Provide the private generated/default_final directory}" && pwd)"
+output="${4:?Provide a private output directory outside the repository}"
+mkdir -p -- "$output"
+output="$(cd -- "$output" && pwd -P)"
+root="$(cd -- "$runtime/../.." && pwd -P)"
+if [[ "$output" == "$root" || "$output" == "$root/"* ]]; then
+    echo "Choose an output directory outside the repository for game-specific Wasm." >&2
+    exit 1
+fi
+sdk_lib="$sdk/out/web-wasm32"
+web="$runtime/../setup"
+"$web/build.sh" "$output"
+cp -- "$web/serve.py" "$web/controller.mjs" "$output/"
+flags=(-std=c++23 -O1 -msimd128 -fexceptions -pthread -sMEMORY64=0
+    -DREXGLUE_WASM_PAGED_MEMORY=1 -DREXGLUE_WEB_GUEST_MEMORY=1
+    -I"$runtime" -I"$generated" -I"$src"
+    -isystem "$sdk/include" -isystem "$sdk/thirdparty/simde"
+    -isystem "$sdk/thirdparty/fmt/include" -isystem "$sdk/thirdparty/spdlog/include"
+    -isystem "$sdk/thirdparty/tomlplusplus/include")
+# Keep intermediate objects out of the served directory.
+objects="$(mktemp -d)"
+trap 'rm -rf -- "$objects"' EXIT
+printf '%s\0' "$generated"/*.cpp | xargs -0 -n1 -P "${JOBS:-4}" bash -c '
+    dir=$1
+    shift
+    source_file=${!#}
+    "${EMXX:-em++}" "$@" -c -o "$dir/$(basename "$source_file").o"
+' _ "$objects" "${flags[@]}"
+"${EMXX:-em++}" "${flags[@]}" -g2 -sSTACK_SIZE=2097152 -sDEFAULT_PTHREAD_STACK_SIZE=2097152 \
+    -sPTHREAD_POOL_SIZE=12 -sPROXY_TO_PTHREAD=1 -sASYNCIFY=1 -sASYNCIFY_IGNORE_INDIRECT=1 \
+    -sEXIT_RUNTIME=1 -sALLOW_MEMORY_GROWTH=1 -sENVIRONMENT=web,worker \
+    -sEXPORTED_RUNTIME_METHODS=FS -sMODULARIZE=1 -sEXPORT_ES6=1 \
+    "$src/realsteel_gpu.cpp" "$runtime/guest_entry.cpp" "$objects/"*.o \
+    "$sdk_lib/"{librexruntime.a,libSDL3.a,libfmt.a,libspdlog.a,libxxhash.a,libaes128.a,libmspack.a,libo1heap.a} \
+    "$ffmpeg/lib/"{libavcodec.a,libavutil.a} -o "$output/guest.mjs"
+printf 'export const includesRuntime = true\nexport const includesGuest = true\n' > "$output/runtime-config.mjs"

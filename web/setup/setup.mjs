@@ -1,4 +1,4 @@
-import { includesRuntime } from './runtime-config.mjs'
+import * as build from './runtime-config.mjs'
 
 const form = document.querySelector('form')
 const button = form.querySelector('button')
@@ -9,7 +9,17 @@ const canvas = screen.querySelector('canvas')
 const output = document.querySelector('output')
 const progress = document.querySelector('progress')
 let worker
+const { includesRuntime, includesGuest } = build
 const loadExecutable = includesRuntime && await enableThreadedRuntime()
+
+if (includesGuest) {
+  document.querySelector('#screen-title').textContent = 'Керування'
+  screen.querySelector('span').textContent = 'Wasm32'
+  screen.querySelector('.stage').hidden = true
+  screen.querySelector('p').textContent = 'Діагностика запуску без зображення гри. Стрілки, Enter, Esc, Z/X/A/S, Q/E або стандартний геймпад.'
+  openScreen.hidden = true
+  button.textContent = 'Запустити діагностику'
+}
 
 async function enableThreadedRuntime() {
   if (crossOriginIsolated) return typeof SharedArrayBuffer === 'function'
@@ -34,6 +44,45 @@ async function enableThreadedRuntime() {
     output.textContent = ''
   }
   return false
+}
+
+async function startGuest(files) {
+  const { default: boot } = await import('./guest.mjs')
+  const { attachController } = await import('./controller.mjs')
+  let detach
+  let stopped = false
+  const stop = message => {
+    stopped = true
+    detach?.()
+    output.textContent = message
+    button.disabled = false
+  }
+  const module = await boot({
+    preRun: [({ FS }) => {
+      FS.mkdir('/user')
+      for (const { path, bytes } of files) {
+        const target = path.replace(/^\/installed\/game\//, '/game/').replace(/^\/installed\/tu\//, '/update/')
+        FS.mkdirTree(target.slice(0, target.lastIndexOf('/')))
+        FS.writeFile(target, bytes, { canOwn: true })
+      }
+      files.length = 0
+    }],
+    print(line) {
+      console.log(line)
+      if (line === 'Real guest entry point scheduled') output.textContent = 'Запущено гостьовий потік гри.'
+      const swap = /^Guest VdSwap (\d+)$/.exec(line)
+      if (swap) output.textContent = 'Гра працює. Викликів VdSwap — ' + swap[1]
+    },
+    onAbort: reason => stop('Помилка виконання гри. ' + reason),
+    onExit: status => stop('Гостьовий потік завершено з кодом ' + status),
+  })
+  if (!stopped) {
+    detach = attachController(module, screen)
+    button.textContent = 'Зупинити'
+    button.type = 'button'
+    button.disabled = false
+    button.onclick = () => location.reload()
+  }
 }
 
 async function checkExecutable(executable, patch) {
@@ -112,6 +161,16 @@ form.addEventListener('submit', event => {
       if (loadExecutable) {
         worker.terminate()
         worker = undefined
+        if (data.files) {
+          progress.hidden = true
+          output.textContent = 'Запуск гостьового коду…'
+          try {
+            await startGuest(data.files)
+          } catch (error) {
+            finish('Помилка запуску гри. ' + error.message)
+          }
+          return
+        }
         output.textContent = 'Завантаження виконуваного файлу в ReXGlue…'
         try {
           await checkExecutable(data.executable, data.patch)
@@ -129,5 +188,5 @@ form.addEventListener('submit', event => {
     }
   }
   worker.onerror = () => finish('Не вдалося запустити розпаковувач WebAssembly.')
-  worker.postMessage({ game: files.get('game'), update: files.get('update'), loadExecutable })
+  worker.postMessage({ game: files.get('game'), update: files.get('update'), loadExecutable, loadGuest: includesGuest && loadExecutable })
 })

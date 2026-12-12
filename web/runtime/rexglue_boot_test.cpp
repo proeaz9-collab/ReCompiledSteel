@@ -2,6 +2,7 @@
 #include <rex/logging.h>
 #include <rex/kernel/init.h>
 #include <rex/runtime.h>
+#include <rex/ppc/function.h>
 #include <rex/system/function_dispatcher.h>
 #include <rex/system/thread_state.h>
 
@@ -16,6 +17,10 @@ namespace {
 
 constexpr uint32_t kEntry = 0x82400100;
 constexpr uint32_t kInput = 0x12345678;
+
+uint8_t* AdvancePointer(rex::MappedPtr<uint8_t> input) {
+    return input.host_address() + 1;
+}
 
 void UpdateWord(PPCContext& ctx, uint8_t* base) {
     const uint32_t address = ctx.r3.u32;
@@ -47,6 +52,12 @@ bool Run() {
         return false;
     }
     rex::runtime::ThreadState thread(1, address + 8192, 0, memory);
+    // Kernel exports must translate both incoming guest pointers and returned
+    // host pointers through the page map, including across a page boundary.
+    auto& context = *thread.context();
+    context.r3.u64 = address + 4095;
+    rex::ppc::HostToGuestFunction<AdvancePointer>(context, memory->codegen_base());
+    if (context.r3.u32 != address + 4096) return false;
     uint64_t args[]{address + 4094};
     bytes[4094] = 0x12;
     bytes[4095] = 0x34;

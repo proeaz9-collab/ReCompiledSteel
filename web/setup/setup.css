@@ -100,3 +100,6 @@ progress { width: 100%; height: .55rem; margin-top: .6rem; accent-color: var(--a
   .actions .action { flex: 1 0 100%; }
   nav a:not(.action) { font-size: .7rem; }
 }
+.controller { display: grid; grid-template-columns: repeat(4, 1fr); gap: .5rem; }
+.controller button { min-height: 48px; color: var(--paper); background: #282522; border: 1px solid var(--line); touch-action: none; user-select: none; }
+.controller button:active { background: var(--accent); color: var(--base); }

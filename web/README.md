@@ -113,8 +113,29 @@ code generation and runtime patches, then set `REXGLUE_WEB_MEMORY_ROOT` to
 `runtime/check-rexglue-boot.sh /path/to/sdk /path/to/wasm32-ffmpeg /path/to/output`.
 The check starts the runtime, mounts game and update paths, and executes a
 test guest function. The package loader additionally verifies XEX loading
-and title update application. Launching the game needs a compiled guest
-function table and a browser graphics provider.
+and title update application. The public package loader stops after this check.
+
+### Private guest launch
+
+Use the patched SDK and FFmpeg from the wasm32 build above. Generate the
+TU3 guest translation units locally using the project manifest. From the
+repository root, with Emscripten 4.0.10 active and `npm --prefix web ci`
+completed, run
+
+```sh
+web/runtime/build-guest.sh /path/to/sdk /path/to/ffmpeg-wasm32 /path/to/generated/default_final /tmp/steel-local
+python3 /tmp/steel-local/serve.py
+```
+
+Open http://127.0.0.1:8080 and select the base package and Title Update 3.
+The private Wasm module contains translated guest functions. Keep it outside
+the repository and Pages. The browser mounts the extracted files in memory,
+runs the guest entry point and reports swap calls and controller polls.
+The GPU service handles guest synchronization. A renderer for live draws
+is still needed to show the menu and fights. Swap counts measure requests
+to present, not rendered frames. Stop the session with the stop button.
+Keyboard controls are arrows, Enter, Escape, Z/X/A/S and Q/E. A standard
+Gamepad API controller or the on-screen buttons also feed player one.
 
 ### Browser platform primitives
 
