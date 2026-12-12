@@ -43,7 +43,8 @@ async function openRuntime(verified, crowd) {
       return url(new Blob([source], { type: 'text/javascript' }))
     }
     const guest = await script('guest.mjs')
-    const binary = await meshRuntime(await read('guest.wasm', 'application/wasm'), crowd)
+    const original = await read('guest.wasm', 'application/wasm')
+    const binary = await meshRuntime(original, crowd)
     const decoder = await script('texture_decoder.mjs')
     const texture = url(await read('texture_decoder.wasm', 'application/wasm'))
     const loader = await script('load-texture.mjs', [
@@ -51,7 +52,7 @@ async function openRuntime(verified, crowd) {
       ['createDecoder()', 'createDecoder({ locateFile: () => ' + JSON.stringify(texture) + ' })'],
     ])
     return {
-      guest, release,
+      guest, release, swapCounter: binary !== original ? swapCounter2P : null,
       loader,
       options: { mainScriptUrlOrBlob: guest, locateFile: () => url(binary) },
     }

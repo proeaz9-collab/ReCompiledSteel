@@ -1,5 +1,6 @@
 // Compatibility adapter for the exact original 2P capture ABI. The user's
 // ZIP stays untouched. Never apply offsets to a different compiler output.
+const swapCounter2P = 671484
 async function meshRuntime(blob, crowd = true) {
   const src = new Uint8Array(await blob.arrayBuffer())
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', src))
@@ -229,8 +230,14 @@ async function meshRuntime(blob, crowd = true) {
   edit(43470,0,types)
   edit(43482,3,[...leb(205),35])
   edit(43649,0,[...Array(7).fill([127,1,65,0,11]).flat(),126,1,66,0,11])
-  edit(107715,4,leb(25854655 + growth + publishGrowth + pages.length + lookup.length + remember.length + extra))
+  // RealSteelSwapHook increments this atomic after PublishGuestFrame
+  // releases its lock. Wake a waiting browser without consuming the
+  // previous counter value still on the stack for logging.
+  const notify = [...c(swapCounter2P), ...c(1), 0xfe,0,2,0, 0x1a]
+  edit(107715,4,leb(25854655 + notify.length + growth + publishGrowth + pages.length + lookup.length + remember.length + extra))
   edit(107719,3,leb(30393+types.length))
+  edit(0x22662,1,leb(79 + notify.length))
+  edit(0x2267c,0,notify)
   edit(0x2509c,2,leb(3754 + publishGrowth))
   edit(0x2509e,1,[4])
   edit(0x250a5,0,begin)

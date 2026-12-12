@@ -348,7 +348,38 @@ export function waitingOnGame(polls, empty, blocked, queueTotal, completions, cp
     completions > 0 && queueTotal / completions < 10 && cpuMs < 20
 }
 
-export async function attachLiveRenderer(module, canvas, status, onFrame, loader = './load-texture.mjs', height = 720, lights = null, opponent = null) {
+// A missed poll can be retried once before the next refresh. Keep rAF
+// running independently, including on browsers without waitAsync.
+export function frameWake(signal, retry) {
+  let pending = false, idle = false
+  let enabled = !!signal && typeof Atomics.waitAsync === 'function'
+  return {
+    begin() {
+      idle = false
+      return enabled ? Atomics.load(signal, 0) : 0
+    },
+    missed(sequence) {
+      idle = true
+      if (!enabled || pending) return
+      try {
+        const wait = Atomics.waitAsync(signal, 0, sequence, 50)
+        pending = true
+        // A publish between begin and wait returns not-equal synchronously.
+        Promise.resolve(wait.value).then(result => {
+          pending = false
+          if (idle && result !== 'timed-out') {
+            idle = false
+            retry()
+          }
+        })
+      } catch {
+        enabled = false
+      }
+    },
+  }
+}
+
+export async function attachLiveRenderer(module, canvas, status, onFrame, loader = './load-texture.mjs', height = 720, lights = null, opponent = null, swapCounter = null) {
   const { createTextureDecoder } = await import(loader)
   const adapter = await navigator.gpu?.requestAdapter()
   if (!adapter) throw new Error('WebGPU недоступний')
@@ -547,6 +578,8 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
   let buffer
   let frame
   let closed = false
+  const signal = swapCounter == null ? null : new Int32Array(module.HEAPU8.buffer, swapCounter, 1)
+  let previousSwap = signal ? Atomics.load(signal, 0) : 0, early = 0
   let blocked = 0, empty = 0, polls = 0
   let queueTotal = 0, completions = 0
   function completed(at) {
@@ -792,8 +825,13 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
       const rate = presented === 1 ? '…' : ((presented - lastCount) * 1000 / (now - lastTime)).toFixed(1)
       const queue = completions ? Math.round(queueTotal / completions) + ' мс' : '…'
       const percent = n => Math.round(n * 100 / Math.max(1, polls)) + '%'
+      const swaps = signal ? Atomics.load(signal, 0) : 0
+      const guestRate = ((swaps - previousSwap) >>> 0) * 1000 / Math.max(1, now - lastTime)
+      previousSwap = swaps
       status.textContent = `WebGPU · ${height}p · ${rate} FPS · CPU ${cpuMs} мс · ${software ? 'програмний рендеринг' : 'GPU'} · 3D ${meshes} → ${draws} · кадр ${presented} · текстур ${textures.size}\n` +
-        `Знімок Wasm ${captureMs.toFixed(1)} мс · Черга WebGPU ${queue} · Без кадру гри ${percent(empty)} · Черга повна ${percent(blocked)}`
+        `Знімок Wasm ${captureMs.toFixed(1)} мс · Черга WebGPU ${queue} · Порожніх опитувань ${percent(empty)} · Черга повна ${percent(blocked)}` +
+        (signal && presented > 1 ? ` · VdSwap/с ${guestRate.toFixed(1)} · Ранніх кадрів ${early}` : '')
+      early = 0
       // Reducing resolution cannot fix a slow guest producer. Preserve
       // detail when the GPU queue drains quickly and mostly waits for Wasm.
       const waitingForGuest = waitingOnGame(polls, empty, blocked, queueTotal, completions, cpuMs)
@@ -820,19 +858,32 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
     if (!readback) context.unconfigure()
     device.destroy()
   }
+  function fail(error) {
+    if (closed) return
+    status.textContent = 'Помилка WebGPU. ' + error.message
+    close()
+  }
+  const wake = frameWake(readback ? null : signal, () => {
+    if (closed || document.hidden || inFlight >= 2) return
+    try {
+      const address = module._rs_take_frame()
+      if (!address) return
+      early++
+      render(address).catch(fail)
+    } catch (error) { fail(error) }
+  })
   async function tick() {
     try {
+      const sequence = wake.begin()
       polls++
       const address = inFlight < 2 ? module._rs_take_frame() : 0
       if (inFlight >= 2) blocked++
-      else if (!address) empty++
+      else if (!address) { empty++; wake.missed(sequence) }
       if (address) await render(address)
       if (closed) return
       frame = requestAnimationFrame(tick)
     } catch (error) {
-      if (closed) return
-      status.textContent = 'Помилка WebGPU. ' + error.message
-      close()
+      fail(error)
     }
   }
   device.lost.then(info => {

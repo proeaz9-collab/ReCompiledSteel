@@ -89,7 +89,7 @@ document.querySelector('#clear-extras').onclick = () => {
 let verifiedRuntime
 function configurePlayer() {
   document.querySelector('#screen-title').textContent = 'Керування'
-  screen.querySelector('span').textContent = 'Wasm32 · v25'
+  screen.querySelector('span').textContent = 'Wasm32 · v26'
   screen.querySelector('.stage').classList.add('live')
   canvas.setAttribute('aria-label', 'Кадр гри')
   if (!screen.classList.contains('expanded')) openScreen.textContent = 'На весь екран'
@@ -188,7 +188,7 @@ async function startGuest(files) {
     try {
       screenStatus.textContent = 'Очікування викликів малювання…'
       let frameListener
-      closeRenderer = await attachLiveRenderer(module, canvas, screenStatus, () => frameListener?.(), runtime?.loader, Number(resolution.value), lights, opponent)
+      closeRenderer = await attachLiveRenderer(module, canvas, screenStatus, () => frameListener?.(), runtime?.loader, Number(resolution.value), lights, opponent, runtime?.swapCounter)
       if (stopped) closeRenderer()
       else {
         openScreen.disabled = false
