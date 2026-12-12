@@ -6,6 +6,7 @@ struct Vertex {
 }
 @group(0) @binding(0) var image: texture_2d<f32>;
 @group(0) @binding(1) var linearSampler: sampler;
+@group(0) @binding(2) var glowMap: texture_2d<f32>;
 @vertex fn vertex(@location(0) xy: vec2f, @location(1) uv: vec2f,
                   @location(2) color: vec4f) -> Vertex {
   return Vertex(vec4f(xy.x - 1.0, 1.0 - xy.y, 0.0, 1.0), uv, color);
@@ -43,8 +44,20 @@ struct Vertex {
   // testing is still needed for the chain-link fence and other cutouts.
   if (v.color.z > 0.5) {
     let base = select(texel.rgb, vec3f(0.43,0.45,0.49), v.color.z > 1.5);
-    let reflection = v.color.y * (0.16 + 0.46 * texel.a);
-    return vec4f(base * v.color.x + reflection, 1.0);
+    // Separate emission from reflected light. Mesh UVs already include
+    // the Xbox half-float component swap. Keep the mask in that space.
+    let uv = v.uv;
+    let mask = textureSampleLevel(glowMap, linearSampler, uv, 0.0);
+    let atom = mask.a >= 0.5;
+    let cyan = vec3f(0.14,0.86,1.0);
+    let redLight = select(vec3f(1.0,0.15,0.045),cyan,atom && texel.r < texel.g + 0.16);
+    let halo = max(0.0, mask.a * 2.0 - 1.01);
+    let power = mask.rgb * mask.rgb;
+    let emission = redLight * power.r + vec3f(1.0,0.64,0.09) * power.g +
+                   vec3f(0.26,0.54,1.0) * power.b;
+    let specular = v.color.y * (0.18 + 0.52 * texel.a);
+    let metal = base * (v.color.x * 1.10 + 0.05) + specular;
+    return vec4f(metal + emission * 0.89 + cyan * halo * 0.68, 1.0);
   }
   if (texel.a < 0.1) { discard; }
   return vec4f(texel.rgb, 1.0);
@@ -99,7 +112,7 @@ export function sameArmorPass(a, b, shorts, words) {
   return true
 }
 
-export async function attachLiveRenderer(module, canvas, status, onFrame, loader = './load-texture.mjs', height = 720) {
+export async function attachLiveRenderer(module, canvas, status, onFrame, loader = './load-texture.mjs', height = 720, lights = null) {
   const { createTextureDecoder } = await import(loader)
   const adapter = await navigator.gpu?.requestAdapter()
   if (!adapter) throw new Error('WebGPU недоступний')
@@ -140,6 +153,7 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
   const bindings = device.createBindGroupLayout({ entries: [
     { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: {} },
     { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
+    { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: {} },
   ] })
   const layout = device.createPipelineLayout({ bindGroupLayouts: [bindings] })
   const meshDescriptor = {
@@ -186,14 +200,25 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
   const wrap = device.createSampler({ minFilter: 'linear', magFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat' })
   const textures = new Map()
   let allocated = 0
+  const dark = device.createTexture({size:[1,1], format:'rgba8unorm',
+    usage: GPUTextureUsage.TEXTURE_BINDING})
+  const darkView = dark.createView()
   function upload({ width, height, rgba }, filtering = sampler) {
+    const glow = filtering === wrap && lights?.({width,height,rgba})
+    let mask
+    if (glow) {
+      mask = device.createTexture({size:[1024,512], format:'rgba8unorm',
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST})
+      device.queue.writeTexture({texture:mask},glow,{bytesPerRow:4096},[1024,512])
+    }
     const texture = device.createTexture({ size: [width, height], format: 'rgba8unorm',
       usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
     device.queue.writeTexture({ texture }, rgba, { bytesPerRow: width * 4 }, [width, height])
     const group = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [
       { binding: 0, resource: texture.createView() }, { binding: 1, resource: filtering },
+      { binding: 2, resource: mask?.createView() ?? darkView },
     ] })
-    return { texture, group, size: rgba.byteLength }
+    return { texture, group, mask, size: rgba.byteLength + (glow?.byteLength ?? 0) }
   }
   const white = upload({ width: 1, height: 1, rgba: new Uint8Array([255, 255, 255, 255]) })
   function material(view, start, mesh = false) {
@@ -419,6 +444,7 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
     while (allocated > 64 * 1024 * 1024) {
       const [key, item] = textures.entries().next().value
       item.texture.destroy()
+      item.mask?.destroy()
       allocated -= item.size
       textures.delete(key)
     }
@@ -468,4 +494,156 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
   })
   tick()
   return close
+}
+// Character archives contain separate BC3 color and glowmask DDS files.
+// Bound the Yuke's BPE expansion even for malformed local mod packages.
+function characterEntry(pac, id) {
+  const view = new DataView(pac.buffer, pac.byteOffset, pac.byteLength)
+  const u32 = i => view.getUint32(i, true)
+  const base = 0x4000
+  if (u32(base) !== 0x48434150 || u32(base+4) > 64) return
+  const count = u32(base+4)
+  for (let i = 0; i < count; i++) {
+    const at = base + 8 + i * 12
+    if (u32(at) !== id) continue
+    let p = base + 8 + count * 12 + u32(at+4)
+    const end = p + u32(at+8)
+    if (end > pac.length || end-p < 16) return
+    if (u32(p) !== 0x20455042) return pac.subarray(p, end)
+    const limit = p + 16 + u32(p+8), size = u32(p+12)
+    if (limit > end || size > 8388608) return
+    const out = new Uint8Array(size), left = new Uint8Array(256)
+    const right = new Uint8Array(256), stack = new Uint8Array(256)
+    let written = 0
+    p += 16
+    while (p < limit && written < size) {
+      for (let j=0; j<256; j++) left[j] = j
+      let j = 0
+      while (j < 256) {
+        if (p >= limit) return
+        let run = pac[p++]
+        if (run > 127) { j += run-127; run = 0 }
+        if (j === 256) break
+        if (j+run >= 256) return
+        for (; run >= 0; run--, j++) {
+          left[j] = pac[p++]
+          if (j !== left[j]) right[j] = pac[p++]
+        }
+      }
+      const last = p + 2 + view.getUint16(p, true)
+      if (last > limit) return
+      p += 2
+      let top = 0
+      while (p < last || top) {
+        const sym = top ? stack[--top] : pac[p++]
+        if (left[sym] === sym) {
+          if (written === size) return
+          out[written++] = sym
+        } else {
+          if (top > 254) return
+          stack[top++] = right[sym]
+          stack[top++] = left[sym]
+        }
+      }
+    }
+    if (written === size) return out
+  }
+}
+
+function characterDDS(data, name, width) {
+  if (!data) return
+  const view = new DataView(data.buffer, data.byteOffset, data.length)
+  const u32 = i => view.getUint32(i, true)
+  const count = u32(0)
+  if (count > 32) return
+  for (let i=0; i<count; i++) {
+    const entry = 16 + i*32
+    const label = String.fromCharCode(...data.subarray(entry, entry+16)).split('\0')[0]
+    if (label !== name) continue
+    const pos = u32(entry+24)
+    if (u32(pos) !== 0x20534444 || u32(pos+84) !== 0x35545844 ||
+        u32(pos+16) !== width || u32(pos+12) !== width/2 ||
+        pos+128+width*width/2 > data.length) return
+    return new DataView(data.buffer, data.byteOffset+pos+128, width*width/2)
+  }
+}
+
+// BC3 always uses the four-color RGB565 palette regardless of endpoint order.
+function blockPalette(dds, pos, colors) {
+  for (let i=0; i<2; i++) {
+    const c = dds.getUint16(pos+8+i*2, true)
+    colors[i*3] = (c>>11)*255/31
+    colors[i*3+1] = ((c>>5)&63)*255/63
+    colors[i*3+2] = (c&31)*255/31
+  }
+  for (let k=0; k<3; k++) {
+    colors[k+6] = (colors[k]*2+colors[k+3])/3
+    colors[k+9] = (colors[k]+colors[k+3]*2)/3
+  }
+}
+
+function softenLights(pixels) {
+  // Bake a small secondary lobe into alpha once, without a per-frame
+  // blur pass. A triangular kernel avoids hard rings around the grille.
+  const row = new Uint8Array(1024 * 512)
+  for (let y = 0; y < 512; y++) {
+    for (let x = 0; x < 1024; x++) {
+      const i = y * 1024 + x
+      const red = pixels[i * 4]
+      if (red < 128) continue
+      for (let j = Math.max(-9, -x); j <= Math.min(9, 1023-x); j++)
+        row[i+j] += Math.floor(red * (10-Math.abs(j)) / 100)
+    }
+  }
+  for (let i = 0; i < row.length; i++) {
+    let sum = 0
+    for (let j = -9; j <= 9; j++)
+      sum += (row[i+j*1024] || 0) * (10-Math.abs(j))
+    pixels[i*4+3] = 128 + Math.floor(sum / 200)
+  }
+}
+
+// Match the decoded diffuse pixels, never the character selection order.
+// Slot zero is all that the original browser runtime exports.
+export function robotLights(files) {
+  const models = []
+  for (const {path, bytes} of files) {
+    const match = /^\/installed\/game\/pac\/ch(50|10[0-5])\.pac$/i.exec(path)
+    if (!match || models.length >= 7) continue
+    try {
+      const diffuse = characterDDS(characterEntry(bytes,12),'color',2048)
+      if (!diffuse) continue
+      const palette = new Uint8Array(12), signature = []
+      for (let i=0; i<48; ++i) {
+        const block = (1739 + i*7907) % 131072
+        blockPalette(diffuse, block*16, palette)
+        const off = (diffuse.getUint8(block*16+12)&3)*3
+        const pixel = ((block>>9)*4*2048 + (block&511)*4)*4
+        signature.push([pixel, ...palette.subarray(off,off+3)])
+      }
+      const mask = characterDDS(characterEntry(bytes,10),'glowmask',1024)
+      if (mask) models.push({id:Number(match[1]), signature, mask})
+    } catch { /* A custom archive may omit or replace the standard material. */ }
+  }
+  return ({width,height,rgba}) => {
+    if (width !== 2048 || height !== 1024) return
+    for (const {id,signature,mask} of models) {
+      if (!signature.every(([p,r,g,b]) => Math.abs(r-rgba[p])<=3 &&
+          Math.abs(g-rgba[p+1])<=3 && Math.abs(b-rgba[p+2])<=3)) continue
+      const pixels = new Uint8Array(1024*512*4), colors = new Uint8Array(12)
+      for (let pos=0; pos<mask.byteLength; pos+=16) {
+        blockPalette(mask,pos,colors)
+        let codes = mask.getUint32(pos+12,true)
+        for (let j=0; j<16; j++, codes>>>=2) {
+          const off = (codes&3)*3
+          const p = (((pos>>12)*4+(j>>2))*1024+((pos>>4)&255)*4+(j&3))*4
+          pixels[p] = colors[off]
+          pixels[p+1] = colors[off+1]
+          pixels[p+2] = colors[off+2]
+        }
+      }
+      if (id === 100) softenLights(pixels)
+      return pixels
+    }
+  }
 }

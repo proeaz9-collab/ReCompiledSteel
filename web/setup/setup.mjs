@@ -98,6 +98,7 @@ async function enableThreadedRuntime() {
 }
 
 async function startGuest(files) {
+  const lights = robotLights(files)
   // A previous diagnostic may have claimed the canvas with another context.
   const fresh = canvas.cloneNode(false)
   canvas.replaceWith(fresh)
@@ -167,7 +168,7 @@ async function startGuest(files) {
     try {
       screenStatus.textContent = 'Очікування викликів малювання…'
       let frameListener
-      closeRenderer = await attachLiveRenderer(module, canvas, screenStatus, () => frameListener?.(), runtime?.loader, Number(resolution.value))
+      closeRenderer = await attachLiveRenderer(module, canvas, screenStatus, () => frameListener?.(), runtime?.loader, Number(resolution.value), lights)
       if (stopped) closeRenderer()
       else {
         openScreen.disabled = false
