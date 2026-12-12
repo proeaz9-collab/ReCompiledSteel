@@ -152,3 +152,29 @@ test('finite worker sleeps keep sub-millisecond precision and the 1 ms cap', asy
   for (const delta of [1n, 500000n, 999999n, 1000000n, 99999999n])
     assert.equal(instance.exports.n(now + delta, now), delta > 1000000n ? 1000000n : delta)
 })
+
+test('pre-optimized archive selects the correct Wasm for each crowd setting', {
+  skip: !process.env.STEEL_O3_ZIP && 'Requires a private SteelArena-2P-O3.zip',
+}, async () => {
+  const text = await readFile(new URL('./private-runtime.mjs', import.meta.url), 'utf8')
+  const source = text.replace("'./zip.mjs'", JSON.stringify(import.meta.resolve('@zip.js/zip.js')))
+  const module = Buffer.from('const swapCounter2P = 671484\n' + source +
+    '\nexport {verifyRuntime, openRuntime}')
+  const { verifyRuntime, openRuntime } = await import('data:text/javascript;base64,' + module.toString('base64'))
+  const bytes = await readFile(process.env.STEEL_O3_ZIP)
+  const verified = await verifyRuntime(new Blob([bytes]))
+  assert.equal(verified.optimized, true)
+  bytes[0] ^= 1
+  await assert.rejects(verifyRuntime(new Blob([bytes])))
+  for (const [crowd, size] of [[true, 22197967], [false, 22197963]]) {
+    const runtime = await openRuntime(verified, crowd)
+    try {
+      assert.equal(runtime.swapCounter, 671484)
+      const wasm = await (await fetch(runtime.options.locateFile())).arrayBuffer()
+      assert.equal(wasm.byteLength, size)
+      assert.equal(WebAssembly.validate(wasm), true)
+    } finally {
+      runtime.release()
+    }
+  }
+})

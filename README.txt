@@ -20,7 +20,7 @@ Use a current browser with WebGPU and WebAssembly threads. Start with desktop
 Chrome or Edge and enable hardware acceleration. Close memory-heavy tabs.
 The launcher needs three local files to play.
 
-  1. An original, verified ReCompiled-Steel-2P.zip runtime archive.
+  1. ReCompiled-Steel-2P.zip or the verified SteelArena-2P-O3.zip.
   2. Your Xbox 360 game package.
   3. Your Title Update 3 package.
 
@@ -28,6 +28,12 @@ Keep the runtime ZIP intact. The other two files may be raw packages or
 separate ZIPs containing one package each. The launcher reads these files
 on your device. The public launcher does not supply the private runtime.
 Without it, use the diagnostic checkbox to check the two game packages.
+
+Optimized 2P runtime
+Select SteelArena-2P-O3.zip in the first file picker. The O3 label appears
+next to Wasm32 after launch. Both crowd settings work with the same ZIP.
+To compare performance, use the original ZIP with the same settings.
+The game and Title Update files stay the same.
 
 Launch
 In Грати (Play), choose the runtime, game and update in that order. Wait

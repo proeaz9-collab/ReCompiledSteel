@@ -89,7 +89,7 @@ document.querySelector('#clear-extras').onclick = () => {
 let verifiedRuntime
 function configurePlayer() {
   document.querySelector('#screen-title').textContent = 'Керування'
-  screen.querySelector('span').textContent = 'Wasm32 · v28'
+  screen.querySelector('span').textContent = 'Wasm32 · v29'
   screen.querySelector('.stage').classList.add('live')
   canvas.setAttribute('aria-label', 'Кадр гри')
   if (!screen.classList.contains('expanded')) openScreen.textContent = 'На весь екран'
@@ -136,6 +136,7 @@ async function startGuest(files) {
   crowd.disabled = true
   const runtime = verifiedRuntime ? await openRuntime(verifiedRuntime, crowd.checked) : null
   verifiedRuntime = undefined
+  if (runtime?.optimized) screen.querySelector('span').textContent = 'Wasm32 · v29 · O3'
   if (runtime) window.addEventListener('pagehide', event => {
     if (!event.persisted) runtime.release()
   })

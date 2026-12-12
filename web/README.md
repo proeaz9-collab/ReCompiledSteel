@@ -115,6 +115,23 @@ The check starts the runtime, mounts game and update paths, and executes a
 test guest function. The package loader additionally verifies XEX loading
 and title update application. The public package loader stops after this check.
 
+### Optimize an existing private 2P ZIP
+
+The original 2P ZIP contains linked Wasm. Binaryen can optimize it without
+the generated C++ sources. Use Node.js 22+, Python 3.10+ and Binaryen 125
+(`wasm-opt` on PATH). The tested package used Linux and zlib 1.3.2.
+Run from the repository root with an output path outside the checkout.
+
+```sh
+python3 web/runtime/optimize-2p.py /path/to/ReCompiled-Steel-2P.zip /tmp/SteelArena-2P-O3.zip
+```
+
+The tool applies the 2P adapter for each crowd setting before optimization.
+It checks both the input and output SHA-256. Different compression libraries
+or optimizer builds can change the ZIP digest. Keep using the original ZIP
+if verification fails. Never publish either ZIP. To run the private loader
+test set `STEEL_O3_ZIP` to the resulting file before `npm --prefix web test`.
+
 ### Private guest launch
 
 Use the patched SDK and FFmpeg from the wasm32 build above. Generate the
