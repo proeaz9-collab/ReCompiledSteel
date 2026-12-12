@@ -30,11 +30,22 @@ fn contact(p: vec3f, foot: vec4f) -> f32 {
                   @location(2) color: vec4f) -> Vertex {
   return Vertex(vec4f(xy.x - 1.0, 1.0 - xy.y, 0.0, 1.0), uv, color, vec3f(0.0));
 }
+struct Transform {
+  p0: vec4f, p1: vec4f, p2: vec4f, p3: vec4f,
+  w0: vec4f, w1: vec4f, w2: vec4f,
+}
+@group(0) @binding(4) var<storage,read> transforms: array<Transform>;
 @vertex fn mesh(@location(0) position: vec3f, @location(1) uv: vec2f,
-    @location(2) p0: vec4f, @location(3) p1: vec4f, @location(4) p2: vec4f,
-    @location(5) p3: vec4f, @location(6) w0: vec4f, @location(7) w1: vec4f,
-    @location(8) w2: vec4f, @location(9) normal: u32,
-    @location(10) material: u32) -> Vertex {
+    @location(9) normal: u32, @location(10) tag: u32) -> Vertex {
+  let material = tag & 255u;
+  let transform = transforms[tag >> 8u];
+  let p0 = transform.p0;
+  let p1 = transform.p1;
+  let p2 = transform.p2;
+  let p3 = transform.p3;
+  let w0 = transform.w0;
+  let w1 = transform.w1;
+  let w2 = transform.w2;
   let v = vec4f(position, 1.0);
   let world = vec4f(dot(w0,v), dot(w1,v), dot(w2,v), 1.0);
   let clip = vec4f(dot(p0,world), dot(p1,world), dot(p2,world), dot(p3,world));
@@ -207,8 +218,7 @@ export function locateContacts(passes, vertices, out) {
   }
 }
 
-// Use firstIndex, baseVertex and firstInstance to address a shared buffer.
-// Only the HUD needs to change vertex binding 0 during a frame.
+// Layout of the temporary CPU snapshot before strip compaction.
 export function meshLayout(ib, indexBytes, vertices) {
   const vb = Math.ceil((ib + indexBytes) / 24) * 24
   const vertexEnd = vb + vertices * 24
@@ -237,6 +247,46 @@ export function outsideCamera(v, begin, end, m) {
     if (!common) return false
   }
   return common !== 0
+}
+
+// Contacts and duplicate checks must finish before compacting the snapshot.
+// Only join adjacent strips with exactly the same material bindings and
+// pipeline. The restart token resets triangle winding between strips.
+export function packStrips(batches, words, shorts, indices, transforms) {
+  let vertex = 0, count = 0, slots = 0, draws = 0, run
+  const commands = []
+  for (const batch of batches) {
+    if (!batch.indexCount) {
+      commands.push(batch)
+      run = null
+      continue
+    }
+    const n = (batch.vertexEnd - batch.vb) / 24
+    if (!run || run.group !== batch.group || run.beam !== batch.beam ||
+        run.scenery !== batch.scenery || vertex + n - run.baseVertex > 65535) {
+      run = {group:batch.group, beam:batch.beam, scenery:batch.scenery,
+        firstIndex:count, baseVertex:vertex, indexCount:0}
+      commands.push(run)
+      draws++
+    } else {
+      indices[count++] = 65535
+    }
+    const delta = vertex - run.baseVertex + batch.baseVertex
+    const src = batch.ib / 2
+    for (let j=0; j<batch.indexCount; ++j) {
+      const index = shorts[src+j]
+      indices[count++] = index === 65535 ? index : index + delta
+    }
+    run.indexCount = count - run.firstIndex
+    const matrix = batch.matrix / 4
+    transforms.set(words.subarray(matrix, matrix+28), slots*28)
+    // Compaction only moves vertices toward the beginning of the buffer.
+    words.copyWithin(vertex*6, batch.vb/4, batch.vertexEnd/4)
+    const slot = slots++ << 8
+    for (let j=vertex*6+5; j<(vertex+n)*6; j+=6) words[j] |= slot
+    vertex += n
+  }
+  return {commands, draws, vertexBytes:vertex*24, indexBytes:4*Math.ceil(count/2), slots}
 }
 
 export async function attachLiveRenderer(module, canvas, status, onFrame, loader = './load-texture.mjs', height = 720, lights = null, opponent = null) {
@@ -282,6 +332,7 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
     { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
     { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: {} },
     { binding: 3, visibility: GPUShaderStage.FRAGMENT, buffer: {type:'uniform'} },
+    { binding: 4, visibility: GPUShaderStage.VERTEX, buffer: {type:'read-only-storage'} },
   ] })
   const layout = device.createPipelineLayout({ bindGroupLayouts: [bindings] })
   const meshDescriptor = {
@@ -293,8 +344,6 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
         { shaderLocation: 9, offset: 16, format: 'uint32' },
         { shaderLocation: 10, offset: 20, format: 'uint32' },
       ] },
-      { arrayStride: 112, stepMode: 'instance', attributes: Array.from({ length: 7 },
-        (_, i) => ({ shaderLocation: i + 2, offset: i * 16, format: 'float32x4' })) },
     ] },
     fragment: { module: program, entryPoint: 'surface', targets: [{ format }] },
     primitive: { topology: 'triangle-strip', stripIndexFormat: 'uint16' },
@@ -335,8 +384,10 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
     vertex: { module: program, entryPoint: 'downsample' },
     fragment: { module: program, entryPoint: 'reduce', targets: [{format:'rgba8unorm'}] },
   })
+  // Encode all new mip chains before the main pass in the same submission.
+  let mipEncoder
   function buildLevels(texture, levels) {
-    const encoder = device.createCommandEncoder()
+    const encoder = mipEncoder ??= device.createCommandEncoder()
     const level = baseMipLevel => texture.createView({baseMipLevel, mipLevelCount:1})
     let previous = level(0)
     for (let i=1; i<levels; i++) {
@@ -353,7 +404,6 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
       pass.end()
       previous = next
     }
-    device.queue.submit([encoder.finish()])
   }
   const wrap = device.createSampler({ mipmapFilter: 'linear', minFilter: 'linear', magFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat' })
   const textures = new Map()
@@ -361,6 +411,10 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
   const contacts = new Float32Array(8)
   const stage = device.createBuffer({size:contacts.byteLength,
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST})
+  // The capture ABI caps each frame at 2048 draws.
+  const transforms = new Uint32Array(2048 * 28)
+  const transformBuffer = device.createBuffer({size:transforms.byteLength,
+    usage:GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST})
   const dark = device.createTexture({size:[1,1], format:'rgba8unorm',
     usage: GPUTextureUsage.TEXTURE_BINDING})
   const darkView = dark.createView()
@@ -382,6 +436,7 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
       { binding: 0, resource: texture.createView() }, { binding: 1, resource: filtering },
       { binding: 2, resource: mask?.createView() ?? darkView },
       { binding: 3, resource: {buffer:stage} },
+      { binding: 4, resource: {buffer:transformBuffer} },
     ] })
     return { texture, group, mask, size: Math.ceil(rgba.byteLength * (levels > 1 ? 4/3 : 1)) + (glow?.byteLength ?? 0) }
   }
@@ -420,6 +475,7 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
   const floats = new Float32Array(storage)
   const words = new Uint32Array(storage)
   const shorts = new Uint16Array(storage)
+  let packed = new Uint16Array(262144)
   const geometry = device.createBuffer({ size: storage.byteLength,
     usage: GPUBufferUsage.VERTEX | GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST })
   let buffer
@@ -577,27 +633,34 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
     }
     opponent?.tick(cursor ? contacts : null)
     if (nextHeight !== height) resize(nextHeight)
-    if (cursor) device.queue.writeBuffer(geometry, 0, storage, 0, cursor)
+    // A prepass can reference the same robot geometry with a stale texture.
+    const visible = armorPasses.length ? batches.filter(batch =>
+      batch.armor || batch.beam || !(batch.indexCount >= 128) ||
+      !armorPasses.some(pass => sameArmorPass(batch, pass, shorts, words))) : batches
+    let required = 0
+    for (const batch of visible) if (batch.indexCount) required += batch.indexCount + 1
+    if (required > packed.length) packed = new Uint16Array((required+1) & ~1)
+    const {commands, draws, vertexBytes, indexBytes, slots} =
+      packStrips(visible, words, shorts, packed, transforms)
+    if (vertexBytes) {
+      shorts.set(packed.subarray(0,indexBytes/2),vertexBytes/2)
+      device.queue.writeBuffer(geometry, 0, storage, 0, vertexBytes + indexBytes)
+      device.queue.writeBuffer(transformBuffer, 0, transforms.buffer, 0, slots*112)
+    }
     if (used && (!buffer || buffer.size < used * 4)) {
       buffer?.destroy()
       buffer = device.createBuffer({ size: vertices.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
     }
     if (used) device.queue.writeBuffer(buffer, 0, vertices, 0, used)
-    const encoder = device.createCommandEncoder()
+    const encoder = mipEncoder ?? device.createCommandEncoder()
+    mipEncoder = undefined
     const pass = encoder.beginRenderPass({ colorAttachments: [{
       view: (target ?? context.getCurrentTexture()).createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1],
     }], depthStencilAttachment: { view: depth, depthClearValue: 1,
       depthLoadOp: 'clear', depthStoreOp: 'discard' } })
-    if (cursor) {
-      pass.setVertexBuffer(1, geometry)
-      pass.setIndexBuffer(geometry, 'uint16')
-    }
+    if (indexBytes) pass.setIndexBuffer(geometry, 'uint16', vertexBytes, indexBytes)
     let activePipeline, activeGroup, activeBuffer
-    for (const batch of batches) {
-      // A material pass may precede the color pass, sampling a stale
-      // texture on the same robot stream. It must not write camera depth.
-      if (!batch.armor && !batch.beam && batch.indexCount >= 128 &&
-          armorPasses.some(pass => sameArmorPass(batch, pass, shorts, words))) continue
+    for (const batch of commands) {
       const nextPipeline = batch.beam ? beamPipeline :
         batch.scenery && height <= 360 ? sceneryPipeline : batch.indexCount ? meshPipeline : pipeline
       if (activePipeline !== nextPipeline) {
@@ -614,8 +677,7 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
         activeGroup = batch.group
       }
       if (batch.indexCount) {
-        pass.drawIndexed(batch.indexCount, 1, batch.ib / 2,
-          batch.vb / 24 + batch.baseVertex, batch.matrix / 112)
+        pass.drawIndexed(batch.indexCount, 1, batch.firstIndex, batch.baseVertex)
       } else {
         pass.draw(batch.count, 1, batch.first)
       }
@@ -654,7 +716,7 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
       const rate = presented === 1 ? '…' : ((presented - lastCount) * 1000 / (now - lastTime)).toFixed(1)
       const queue = completions ? Math.round(queueTotal / completions) + ' мс' : '…'
       const percent = n => Math.round(n * 100 / Math.max(1, polls)) + '%'
-      status.textContent = `WebGPU · ${height}p · ${rate} FPS · CPU ${cpuMs} мс · ${software ? 'програмний рендеринг' : 'GPU'} · 3D ${meshes} · кадр ${presented} · текстур ${textures.size}\n` +
+      status.textContent = `WebGPU · ${height}p · ${rate} FPS · CPU ${cpuMs} мс · ${software ? 'програмний рендеринг' : 'GPU'} · 3D ${meshes} → ${draws} · кадр ${presented} · текстур ${textures.size}\n` +
         `Черга WebGPU ${queue} · Без кадру гри ${percent(empty)} · Черга повна ${percent(blocked)}`
       polls = empty = blocked = queueTotal = completions = 0
       if (auto && presented > 1) {

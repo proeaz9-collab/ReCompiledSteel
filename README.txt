@@ -63,6 +63,8 @@ Auto ranges from 180p to 720p. Below 18 FPS at 360p it can drop to 180p.
 render resolution, not the resolution of the source textures.
 Frames submitted to WebGPU
 are counted separately from guest swap requests. Neither measures latency.
+3D shows the number of mesh records followed by the number of indexed
+draw commands sent to WebGPU. Adjacent compatible strips share a draw.
 Return to the launcher to see the counters under the canvas. CPU covers
 frame preparation through submission. Черга WebGPU measures time until
 the completion callback or readback, including browser scheduling.

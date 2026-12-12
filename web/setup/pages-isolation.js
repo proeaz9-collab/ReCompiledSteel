@@ -9,7 +9,8 @@ self.addEventListener('fetch', event => {
       (request.cache === 'only-if-cached' && request.mode !== 'same-origin')) return
 
   event.respondWith((async () => {
-    const response = await fetch(request)
+    // Revalidate the entry page so a previously cached launcher can find new modules.
+    const response = request.mode === 'navigate' ? await fetch(request, {cache:'no-cache'}) : await fetch(request)
     if (response.status === 0) return response
     const headers = new Headers(response.headers)
     headers.set('Cross-Origin-Opener-Policy', 'same-origin')
