@@ -218,17 +218,6 @@ async function meshRuntime(blob, crowd = true) {
     }
   }
   if (sites.length !== 6054) throw new Error('Unexpected 2P vector layout: '+sites.length)
-  // ReadBytes, after lock acquisition and range/empty checks. Try
-  // Contiguous once for the whole snapshot span. On a hit the destination
-  // is filled before branching to the original shared unlock. On a miss
-  // keep the two-pass validation/copy across disjoint blocks and aliases.
-  const bulkRead = [
-    0x20,4,...c(4096),0x4f,0x04,0x40,
-      0x20,0,0x20,1,0x20,4,0x10,...leb(21777),0x22,5,0x45,0x0d,0,
-      0x20,2,0x28,2,0,0x20,5,0x20,4,0xfc,10,0,0,
-      0x0c,1,
-    0x0b,
-  ]
   const parts = []
   let from = 0
   function edit(offset, length, bytes) {
@@ -240,7 +229,7 @@ async function meshRuntime(blob, crowd = true) {
   edit(43470,0,types)
   edit(43482,3,[...leb(205),35])
   edit(43649,0,[...Array(7).fill([127,1,65,0,11]).flat(),126,1,66,0,11])
-  edit(107715,4,leb(25854655 + growth + publishGrowth + pages.length + lookup.length + remember.length + bulkRead.length + extra))
+  edit(107715,4,leb(25854655 + growth + publishGrowth + pages.length + lookup.length + remember.length + extra))
   edit(107719,3,leb(30393+types.length))
   edit(0x2509c,2,leb(3754 + publishGrowth))
   edit(0x2509e,1,[4])
@@ -274,8 +263,6 @@ async function meshRuntime(blob, crowd = true) {
   edit(0x15c0cf6,2,leb(170 + lookup.length + remember.length))
   edit(0x15c0cfb,0,lookup)
   edit(0x15c0d33,0,remember)
-  edit(0x15c0ee0,2,leb(684 + bulkRead.length))
-  edit(0x15c0f0f,0,bulkRead)
   edit(25962374,0,helper)
   return new Blob([...parts,src.subarray(from)],{type:'application/wasm'})
 }

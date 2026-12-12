@@ -59,9 +59,8 @@ Changes apply only to this session. Original files stay untouched.
 Performance
 The 2P renderer sends bone palettes and original blend weights to WebGPU.
 The vertex shader moves armor and rotates normals. The CPU still checks
-floor contacts for the bot and shadows. Large guest reads use one copy
-when the whole span belongs to one allocation. Texture hashing still
-checks for changes such as damage or a new paint color.
+floor contacts for the bot and shadows. Texture hashing still checks for
+changes such as damage or a new paint color.
 Auto ranges from 180p to 720p. Below 18 FPS at 360p it can drop to 180p.
 180p and 360p use lighter scenery shading. Choose 360p for clearer text,
 540p for a balance, 720p for HD, or Ультра for fixed 1080p. This affects

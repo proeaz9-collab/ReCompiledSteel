@@ -135,14 +135,6 @@ bool GuestMemory::IsMapped(uint32_t address, std::size_t size) const {
 
 bool GuestMemory::ReadBytes(uint32_t address, std::span<uint8_t> output) const {
     std::shared_lock lock(mutex_);
-    // Most texture and mesh snapshots lie in one allocation. Check the
-    // entire span before copying so an invalid range never changes output.
-    if (output.size() >= kPageSize && output.size() <= UINT32_MAX && Fits(address, output.size())) {
-        if (const auto* data = Contiguous(address, static_cast<unsigned>(output.size()))) {
-            std::memcpy(output.data(), data, output.size());
-            return true;
-        }
-    }
     if (!IsMapped(address, output.size())) return false;
     while (!output.empty()) {
         const auto count = static_cast<unsigned>(std::min<std::size_t>(output.size(), PageRemaining(address)));
