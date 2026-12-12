@@ -3,13 +3,32 @@ struct Vertex {
   @builtin(position) position: vec4f,
   @location(0) uv: vec2f,
   @location(1) color: vec4f,
+  @location(2) world: vec3f,
 }
 @group(0) @binding(0) var image: texture_2d<f32>;
 @group(0) @binding(1) var linearSampler: sampler;
 @group(0) @binding(2) var glowMap: texture_2d<f32>;
+struct Stage { left: vec4f, right: vec4f }
+@group(0) @binding(3) var<uniform> arena: Stage;
+fn contact(p: vec3f, foot: vec4f) -> f32 {
+  let d = p.xz - foot.xz;
+  let nearFloor = 1.0 - smoothstep(0.3, 1.8, abs(p.y - foot.y));
+  let offset = d - foot.xz * 0.10;
+  let tight = exp2(-dot(d,d)*0.079);
+  let soft = exp2(-dot(offset,offset)*0.016);
+  return nearFloor * foot.w * (0.42 * tight + 0.34 * soft);
+}
+// A triangle covering each successively smaller mip level.
+@vertex fn downsample(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+  return vec4f(f32(i & 1u) * 4.0 - 1.0, f32(i & 2u) * 2.0 - 1.0, 0.0, 1.0);
+}
+@fragment fn reduce(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+  let halfSize = max(vec2u(1u), textureDimensions(image, 0) / 2u);
+  return textureSampleLevel(image, linearSampler, pos.xy / vec2f(halfSize), 0.0);
+}
 @vertex fn vertex(@location(0) xy: vec2f, @location(1) uv: vec2f,
                   @location(2) color: vec4f) -> Vertex {
-  return Vertex(vec4f(xy.x - 1.0, 1.0 - xy.y, 0.0, 1.0), uv, color);
+  return Vertex(vec4f(xy.x - 1.0, 1.0 - xy.y, 0.0, 1.0), uv, color, vec3f(0.0));
 }
 @vertex fn mesh(@location(0) position: vec3f, @location(1) uv: vec2f,
     @location(2) p0: vec4f, @location(3) p1: vec4f, @location(4) p2: vec4f,
@@ -23,7 +42,7 @@ struct Vertex {
   // identity path for crowd records and declarations without normals.
   if (material == 3u) {
     let tint = unpack4x8unorm(normal).bgra;
-    return Vertex(clip, uv.yx, tint);
+    return Vertex(clip, uv.yx, tint, world.xyz);
   }
   var light = 1.0;
   var gloss = 0.0;
@@ -32,17 +51,22 @@ struct Vertex {
     let n = vec3f(raw);
     let rotated = vec3f(dot(w0.xyz,n), dot(w1.xyz,n), dot(w2.xyz,n));
     let unit = rotated * inverseSqrt(max(dot(rotated, rotated), 0.001));
-    let key = dot(unit, vec3f(-0.36,0.84,0.4));
-    light = 0.74 + 0.61 * max(key,0.0);
-    gloss = pow(max(key,0.0), 12.0);
+    // Guest space has downward Y. Face the key light toward the
+    // overhead rig and use the camera axis for the metal edge highlight.
+    let key = dot(unit, vec3f(-0.36,-0.84,0.4));
+    let edge = pow(1.0 - clamp(abs(dot(unit,p3.xyz)),0.0,1.0),3.0);
+    light = 0.69 + 0.68 * max(key,0.0) + 0.24 * edge;
+    gloss = pow(max(key,0.0), 14.0) + 0.38 * edge;
   }
-  return Vertex(clip, uv.yx, vec4f(light, gloss, f32(material), 1.0));
+  return Vertex(clip, uv.yx, vec4f(light, gloss, f32(material), dot(p3.xyz,p3.xyz)), world.xyz);
 }
 @fragment fn surface(v: Vertex) -> @location(0) vec4f {
   let texel = textureSample(image, linearSampler, v.uv);
+  let plane = cross(dpdx(v.world), dpdy(v.world));
+  let face = plane * inverseSqrt(max(1e-15, dot(plane,plane)));
   // The robot's BC3 atlas stores a material channel in alpha. Alpha
   // testing is still needed for the chain-link fence and other cutouts.
-  if (v.color.z > 0.5) {
+  if (v.color.z > 0.5 && v.color.z < 2.5) {
     let base = select(texel.rgb, vec3f(0.43,0.45,0.49), v.color.z > 1.5);
     // Separate emission from reflected light. Mesh UVs already include
     // the Xbox half-float component swap. Keep the mask in that space.
@@ -59,8 +83,31 @@ struct Vertex {
     let metal = base * (v.color.x * 1.10 + 0.05) + specular;
     return vec4f(metal + emission * 0.89 + cyan * halo * 0.68, 1.0);
   }
-  if (texel.a < 0.1) { discard; }
-  return vec4f(texel.rgb, 1.0);
+  let floorPlate = v.color.z > 3.5;
+  if (!floorPlate && texel.a < 0.38) { discard; }
+  if (v.color.w < 0.01) { return vec4f(texel.rgb,1.0); }
+  // Shading is in world coordinates. Derivatives also work for the
+  // unlit scenery declaration, where no vertex normal is available.
+  let radial = dot(v.world.xz,v.world.xz) * 0.00091;
+  let pool = exp2(-radial);
+  let height = max(0.0, -12.0 - v.world.y);
+  let ceiling = smoothstep(16.0, 64.0, height);
+  let sky = vec3f(0.090,0.125,0.165);
+  let coolFill = vec3f(0.40,0.49,0.58);
+  let spot = vec3f(1.0,0.86,0.64);
+  let light = coolFill + spot * (0.20 + 0.74 * pool) * (0.34 + 0.66 * abs(face.y));
+  let fog = smoothstep(38.0,200.0,v.position.z / max(v.position.w,0.0001));
+  let shadow = max(contact(v.world,arena.left),contact(v.world,arena.right));
+  // Warm spill below the four corners of the lighting rig.
+  let corner = abs(v.world.xz) - vec2f(39.0);
+  let spill = exp2(-dot(corner,corner) * 0.0032) * (1.0 - ceiling);
+  let surfaceColor = texel.rgb * (light + 0.42 * spill * spot) * (1.0 - 0.36*ceiling);
+  let luminous = smoothstep(0.75,0.99,min(min(texel.r,texel.g),texel.b));
+  // The worn steel plate stores reflectance in its alpha channel.
+  let sheen = vec3f(0.37,0.42,0.47) * texel.a * (0.23 + pool);
+  let lit = select(mix(surfaceColor,vec3f(1.0,0.96,0.81),luminous),
+                   surfaceColor * 1.32 + sheen, floorPlate);
+  return vec4f(mix(lit * (1.0 - shadow), sky, 0.55*fog), 1.0);
 }
 @fragment fn beam(v: Vertex) -> @location(0) vec4f {
   let sampleColor = textureSample(image, linearSampler, v.uv);
@@ -112,6 +159,42 @@ export function sameArmorPass(a, b, shorts, words) {
   return true
 }
 
+// The 2P snapshot has no blend-state flags. These BC3 resources share
+// dimensions with opaque walls, so only classify known content hashes.
+export function stageMaterial(hash) {
+  if (hash === 3978339998964373524n || hash === 6878095941659196157n) return 3
+  if (hash === 3686097651022619993n) return 4
+  return 0
+}
+
+// Use the lowest visible points on the skinned legs. Do not project
+// menu previews, elevated arms or airborne robots onto the spectators.
+export function locateContacts(passes, vertices, out) {
+  out.fill(0)
+  let count = 0
+  for (const {vb,matrix} of passes) {
+    if (matrix - vb < 24000) continue
+    const start = vb / 4, end = matrix / 4
+    let floor = -Infinity
+    for (let j=start; j<end; j+=6) floor = Math.max(floor, vertices[j+1])
+    if (floor < -16 || floor > -9) continue
+    let x = 0, z = 0, n = 0
+    for (let j=start; j<end; j+=6) {
+      if (vertices[j+1] < floor - 1.4) continue
+      x += vertices[j]
+      z += vertices[j+2]
+      n++
+    }
+    if (!n) continue
+    x /= n
+    z /= n
+    if (!(x*x + z*z < 48*48)) continue
+    if (count && (x-out[0])**2 + (z-out[2])**2 < 36) continue
+    out.set([x, -12, z, Math.max(0,1-Math.abs(floor+12)/4)], count*4)
+    if (++count === 2) break
+  }
+}
+
 export async function attachLiveRenderer(module, canvas, status, onFrame, loader = './load-texture.mjs', height = 720, lights = null) {
   const { createTextureDecoder } = await import(loader)
   const adapter = await navigator.gpu?.requestAdapter()
@@ -154,6 +237,7 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
     { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: {} },
     { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
     { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: {} },
+    { binding: 3, visibility: GPUShaderStage.FRAGMENT, buffer: {type:'uniform'} },
   ] })
   const layout = device.createPipelineLayout({ bindGroupLayouts: [bindings] })
   const meshDescriptor = {
@@ -197,9 +281,38 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
     } }] },
   })
   const sampler = device.createSampler({ minFilter: 'linear', magFilter: 'linear' })
-  const wrap = device.createSampler({ minFilter: 'linear', magFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat' })
+  // Filter receding surfaces and fence wires once per resident texture.
+  const reducePipeline = await device.createRenderPipelineAsync({
+    layout: 'auto',
+    vertex: { module: program, entryPoint: 'downsample' },
+    fragment: { module: program, entryPoint: 'reduce', targets: [{format:'rgba8unorm'}] },
+  })
+  function buildLevels(texture, levels) {
+    const encoder = device.createCommandEncoder()
+    const level = baseMipLevel => texture.createView({baseMipLevel, mipLevelCount:1})
+    let previous = level(0)
+    for (let i=1; i<levels; i++) {
+      const next = level(i)
+      const pass = encoder.beginRenderPass({colorAttachments:[
+        {view:next, loadOp:'clear', storeOp:'store', clearValue:[0,0,0,0]}
+      ]})
+      pass.setPipeline(reducePipeline)
+      pass.setBindGroup(0, device.createBindGroup({
+        layout:reducePipeline.getBindGroupLayout(0),
+        entries:[{binding:0,resource:previous},{binding:1,resource:sampler}]
+      }))
+      pass.draw(3)
+      pass.end()
+      previous = next
+    }
+    device.queue.submit([encoder.finish()])
+  }
+  const wrap = device.createSampler({ mipmapFilter: 'linear', minFilter: 'linear', magFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat' })
   const textures = new Map()
   let allocated = 0
+  const contacts = new Float32Array(8)
+  const stage = device.createBuffer({size:contacts.byteLength,
+    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST})
   const dark = device.createTexture({size:[1,1], format:'rgba8unorm',
     usage: GPUTextureUsage.TEXTURE_BINDING})
   const darkView = dark.createView()
@@ -211,14 +324,18 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
         usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST})
       device.queue.writeTexture({texture:mask},glow,{bytesPerRow:4096},[1024,512])
     }
-    const texture = device.createTexture({ size: [width, height], format: 'rgba8unorm',
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
+    const levels = filtering === wrap && Math.min(width,height) >= 64
+      ? Math.min(6, Math.floor(Math.log2(Math.min(width,height))) + 1) : 1
+    const texture = device.createTexture({ size: [width, height], mipLevelCount:levels, format: 'rgba8unorm',
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT })
     device.queue.writeTexture({ texture }, rgba, { bytesPerRow: width * 4 }, [width, height])
+    if (levels > 1) buildLevels(texture, levels)
     const group = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [
       { binding: 0, resource: texture.createView() }, { binding: 1, resource: filtering },
       { binding: 2, resource: mask?.createView() ?? darkView },
+      { binding: 3, resource: {buffer:stage} },
     ] })
-    return { texture, group, mask, size: rgba.byteLength + (glow?.byteLength ?? 0) }
+    return { texture, group, mask, size: Math.ceil(rgba.byteLength * (levels > 1 ? 4/3 : 1)) + (glow?.byteLength ?? 0) }
   }
   const white = upload({ width: 1, height: 1, rgba: new Uint8Array([255, 255, 255, 255]) })
   function material(view, start, mesh = false) {
@@ -317,11 +434,13 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
         if (stride === 44 && !armor) continue
         // Stage-light billboards and cones use vertex tint and additive
         // blending. Treating their BC3 masks as solid hides the fighters.
-        const beam = stride === 32 && formatId === 20 && size <= 36 &&
+        const stageKind = stride === 32 && formatId === 20
+          ? stageMaterial(view.getBigUint64(record + 16, true)) : 0
+        const beam = stageKind === 3 || (stride === 32 && formatId === 20 && size <= 36 &&
           (w === 128 || w === 256) && (h === 128 || h === 256) &&
           (view.getFloat32(constants + 76, true) !== 0 ||
            view.getFloat32(constants + 92, true) !== 0 ||
-           view.getFloat32(constants + 108, true) !== 0)
+           view.getFloat32(constants + 108, true) !== 0))
         const matrix = vb + (last - first + 1) * 24
         const end = matrix + 112
         if (end > storage.byteLength) continue
@@ -344,8 +463,8 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
             words[dst + 4] = stride === 32 && (armor || fallback) ? view.getUint32(src + 20) : 0
           }
           words[dst + 3] = view.getUint32(src + stride - 4)
-          if (beam) words[dst + 4] = view.getUint32(src + 24)
-          words[dst + 5] = beam ? 3 : fallback ? 2 : armor ? 1 : 0
+          if (beam) words[dst + 4] = stageKind === 3 ? 0xafffd699 : view.getUint32(src + 24)
+          words[dst + 5] = beam ? 3 : fallback ? 2 : armor ? 1 : stageKind
         }
         if (!valid || (weighted && view.getUint32(palette + 960, true) !== view.getUint32(record + 52, true))) continue
         for (let j = 0; j < 28; j++) words[matrix / 4 + j] = view.getUint32(constants + j * 4, true)
@@ -389,6 +508,10 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
       else batches.push({ group, first, count: used / 8 - first })
     }
     if (!used && !cursor) return
+    if (cursor) {
+      locateContacts(armorPasses, floats, contacts)
+      device.queue.writeBuffer(stage, 0, contacts)
+    }
     if (nextHeight !== height) resize(nextHeight)
     if (cursor) device.queue.writeBuffer(geometry, 0, storage, 0, cursor)
     if (used && (!buffer || buffer.size < used * 4)) {
