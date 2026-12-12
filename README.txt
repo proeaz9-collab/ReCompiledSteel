@@ -66,7 +66,11 @@ are counted separately from guest swap requests. Neither measures latency.
 3D shows the number of mesh records followed by the number of indexed
 draw commands sent to WebGPU. Adjacent compatible strips share a draw.
 Return to the launcher to see the counters under the canvas. CPU covers
-frame preparation through submission. Черга WebGPU measures time until
+browser frame preparation through submission. Знімок Wasm on 2P measures
+the time inside PublishGuestFrame, including locking and copying data.
+Game logic and animation run outside that measurement. Auto avoids reducing
+resolution when most polls wait for the game and the renderer finishes fast.
+Черга WebGPU measures time until
 the completion callback or readback, including browser scheduling.
 Без кадру гри counts the share of polls with no ready guest frame.
 Черга повна counts polls skipped because two frames were still in flight.

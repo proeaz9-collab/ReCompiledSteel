@@ -289,6 +289,11 @@ export function packStrips(batches, words, shorts, indices, transforms) {
   return {commands, draws, vertexBytes:vertex*24, indexBytes:4*Math.ceil(count/2), slots}
 }
 
+export function waitingOnGame(polls, empty, blocked, queueTotal, completions, cpuMs) {
+  return !blocked && empty > polls * 0.6 &&
+    completions > 0 && queueTotal / completions < 10 && cpuMs < 20
+}
+
 export async function attachLiveRenderer(module, canvas, status, onFrame, loader = './load-texture.mjs', height = 720, lights = null, opponent = null) {
   const { createTextureDecoder } = await import(loader)
   const adapter = await navigator.gpu?.requestAdapter()
@@ -494,6 +499,7 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
     const count = module._rs_draw_count()
     module.refreshFrameHeap?.()
     const view = new DataView(module.HEAPU8.buffer)
+    const captureMs = count ? view.getFloat32(start + 60, true) : 0
     opponent?.begin()
     const batches = []
     const streams = new Map()
@@ -717,14 +723,17 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
       const queue = completions ? Math.round(queueTotal / completions) + ' мс' : '…'
       const percent = n => Math.round(n * 100 / Math.max(1, polls)) + '%'
       status.textContent = `WebGPU · ${height}p · ${rate} FPS · CPU ${cpuMs} мс · ${software ? 'програмний рендеринг' : 'GPU'} · 3D ${meshes} → ${draws} · кадр ${presented} · текстур ${textures.size}\n` +
-        `Черга WebGPU ${queue} · Без кадру гри ${percent(empty)} · Черга повна ${percent(blocked)}`
+        `Знімок Wasm ${captureMs.toFixed(1)} мс · Черга WebGPU ${queue} · Без кадру гри ${percent(empty)} · Черга повна ${percent(blocked)}`
+      // Reducing resolution cannot fix a slow guest producer. Preserve
+      // detail when the GPU queue drains quickly and mostly waits for Wasm.
+      const waitingForGuest = waitingOnGame(polls, empty, blocked, queueTotal, completions, cpuMs)
       polls = empty = blocked = queueTotal = completions = 0
       if (auto && presented > 1) {
         const fps = Number(rate)
         const visible = !document.hidden && now - lastTime < 2500
         const down = height === 360 ? 18 : 43
         const up = height === 180 ? 38 : 57
-        const direction = visible ? (fps < down ? -1 : fps >= up ? 1 : 0) : 0
+        const direction = visible ? (fps < down && !waitingForGuest ? -1 : fps >= up ? 1 : 0) : 0
         pressure = direction * pressure > 0 ? pressure + direction : direction
         if (pressure <= -2 || pressure >= 6) {
           nextHeight = Math.min(720, Math.max(180, height + direction * 180))
