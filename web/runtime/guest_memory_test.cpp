@@ -1,9 +1,16 @@
 #include "guest_memory.h"
+#include "strip_range.h"
 
 #include <cassert>
 #include <cstdio>
 
 int main() {
+    unsigned first, count;
+    std::array<uint8_t, 8> strip{1, 0, 0xff, 0xff, 0, 255, 1, 1};
+    assert(!realsteel::web::RebaseStrip(strip, 257, first, count));
+    assert(realsteel::web::RebaseStrip(strip, 65535, first, count));
+    assert(first == 255 && count == 3);
+    assert((strip == std::array<uint8_t, 8>{0, 1, 255, 255, 0, 0, 0, 2}));
     realsteel::web::GuestMemory memory;
     uint64_t word = 0;
     uint32_t half = 0;

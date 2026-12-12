@@ -16,8 +16,8 @@ EM_JS(void, report_progress, (double fraction), {
 extern "C" {
 
 EMSCRIPTEN_KEEPALIVE
-bool rs_prepare_packages() {
-    const rs::setup::Plan plan{
+bool rs_prepare_packages(unsigned addon_count) {
+    rs::setup::Plan plan{
         .game = "/packages/game",
         .update = "/packages/update",
         .addons = {},
@@ -25,6 +25,8 @@ bool rs_prepare_packages() {
         .user_root = "/installed/user",
     };
     try {
+        for (unsigned i = 0; i < addon_count; ++i)
+            plan.addons.emplace_back("/packages/addon" + std::to_string(i));
         return rs::setup::Run(plan, [](const std::string&) {},
                               [](double fraction, const std::string&) {
                                   report_progress(fraction);

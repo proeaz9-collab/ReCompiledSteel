@@ -1,4 +1,5 @@
 #include "realsteel_init.h"
+#include "strip_range.h"
 #include "rexglue_memory.h"
 #include <emscripten/emscripten.h>
 #include <xxhash.h>
@@ -85,15 +86,22 @@ void PublishGuestFrame() {
     building.textures.clear();
     building.texture_bytes = 0;
     unsigned meshBytes = 0;
+    std::vector<uint8_t> strip;
     for (const auto& draw : draws) {
         const auto start = building.words.size();
-        const unsigned bytes = draw.count * draw.stride;
+        unsigned first = 0, count = draw.count;
+        if (draw.indices) {
+            strip.resize(draw.indexCount * 2);
+            if (!memory->ReadBytes(draw.indices, strip) ||
+                !realsteel::web::RebaseStrip(strip, draw.count, first, count)) continue;
+        }
+        const unsigned bytes = count * draw.stride;
         // Header, raw vertices, optional count + 7 float4 rows + BE16 indices.
         const unsigned extra = draw.indices ? 1 + draw.matrix.size() + (draw.indexCount + 1) / 2 : 0;
         if (draw.indices && meshBytes + bytes + extra * 4 > 8 * 1024 * 1024) continue;
         if (start + 20 + extra + bytes / 4 > 3 * 1024 * 1024) break;
         auto& words = building.words;
-        words.push_back(draw.count);
+        words.push_back(count);
         words.push_back(draw.stride);
         const unsigned id = draw.stride != 12 ? snapshotTexture(draw) : 0;
         if (draw.stride == 20 && !id) {
@@ -109,7 +117,7 @@ void PublishGuestFrame() {
         words.insert(words.end(), draw.constants.begin(), draw.constants.end());
         words.resize(start + 20 + bytes / 4);
         auto* dest = reinterpret_cast<uint8_t*>(words.data() + start + 20);
-        if (!memory->ReadBytes(draw.address, {dest, bytes})) {
+        if (!memory->ReadBytes(draw.address + first * draw.stride, {dest, bytes})) {
             words.resize(start);
             continue;
         }
@@ -119,10 +127,7 @@ void PublishGuestFrame() {
             const auto indexStart = words.size();
             words.resize(start + 20 + bytes / 4 + extra);
             auto* indices = reinterpret_cast<uint8_t*>(words.data() + indexStart);
-            if (!memory->ReadBytes(draw.indices, {indices, 2 * draw.indexCount})) {
-                words.resize(start);
-                continue;
-            }
+            std::copy(strip.begin(), strip.end(), indices);
             meshBytes += bytes + extra * 4;
         }
         ++building.count;

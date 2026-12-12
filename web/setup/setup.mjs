@@ -17,16 +17,59 @@ const runtimePackage = document.querySelector('#runtime-package')
 const runtimeInput = form.elements.runtime
 const portable = includesRuntime && !includesGuest
 const playing = () => includesGuest || (portable && !diagnostic.checked)
+const pilot = document.querySelector('#pilot')
+const lobbyName = document.querySelector('#nickname')
+const touchSwitch = document.querySelector('#touch-switch')
+try { pilot.value = lobbyName.value = localStorage.getItem('steel-player') || '' } catch {}
+for (const [source, target] of [[pilot, lobbyName], [lobbyName, pilot]]) {
+  source.addEventListener('input', () => {
+    target.value = source.value
+    pilot.setCustomValidity('')
+  })
+}
+function touchMode(value) {
+  screen.dataset.pad = value
+  touchSwitch.textContent = value === 'off' ? 'Кнопки' : value.toUpperCase() + ' ⇄'
+}
+touchSwitch.onclick = () => touchMode(screen.dataset.pad === 'off' ? 'p1' :
+  screen.dataset.pad === 'p1' && screen.querySelector('[aria-label="P2"]') ? 'p2' : 'off')
+function expanded(on) {
+  screen.classList.toggle('expanded', on)
+  document.body.classList.toggle('in-game', on)
+  touchSwitch.hidden = !on
+  openScreen.textContent = on ? 'До меню' : 'На весь екран'
+}
+function expandGame() {
+  expanded(true)
+  screen.focus({ preventScroll: true })
+  // Request immediately while the Play gesture is still active. On browsers
+  // without element fullscreen the fixed stage remains in the viewport.
+  try { screen.requestFullscreen?.({ navigationUI: 'hide' }).catch(() => {}) } catch {}
+}
+function exitGameScreen() {
+  expanded(false)
+  if (document.fullscreenElement === screen) document.exitFullscreen().catch(() => {})
+}
+document.addEventListener('fullscreenchange', () => expanded(document.fullscreenElement === screen))
+document.querySelector('#clear-extras').onclick = () => {
+  for (const field of [form.elements.addons, form.elements.mods]) {
+    field.value = ''
+    field.previousElementSibling.textContent = 'Обрати файли'
+    field.parentElement.classList.remove('selected')
+  }
+  prepare()
+}
+
 let verifiedRuntime
 function configurePlayer() {
   document.querySelector('#screen-title').textContent = 'Керування'
   screen.querySelector('span').textContent = 'Wasm32'
   screen.querySelector('.stage').classList.add('live')
   canvas.setAttribute('aria-label', 'Кадр гри')
-  openScreen.textContent = 'На весь екран'
+  if (!screen.classList.contains('expanded')) openScreen.textContent = 'На весь екран'
   openScreen.hidden = false
   screen.querySelector('p').textContent = 'Локальна гра вдвох · Match Modes → Multiplayer. Натисни Start другого гравця у збірці 2P.'
-  button.textContent = 'Play'
+  button.textContent = 'Грати'
 }
 
 async function enableThreadedRuntime() {
@@ -73,6 +116,7 @@ async function startGuest(files) {
   let closeRenderer
   let stopped = false
   const stop = message => {
+    exitGameScreen()
     stopped = true
     window.dispatchEvent(new Event('game-stop'))
     detach?.()
@@ -89,7 +133,7 @@ async function startGuest(files) {
     preRun: [({ FS }) => {
       FS.mkdir('/user')
       for (const { path, bytes } of files) {
-        const target = path.replace(/^\/installed\/game\//, '/game/').replace(/^\/installed\/tu\//, '/update/')
+        const target = path.replace(/^\/installed\/game\//, '/game/').replace(/^\/installed\/tu\//, '/update/').replace(/^\/installed\/user\//, '/user/')
         FS.mkdirTree(target.slice(0, target.lastIndexOf('/')))
         FS.writeFile(target, bytes, { canOwn: true })
       }
@@ -140,6 +184,7 @@ async function startGuest(files) {
         } }))
       }
     } catch (error) {
+      exitGameScreen()
       screenStatus.textContent = 'Помилка рендерингу. ' + error.message
     }
   }
@@ -174,10 +219,8 @@ async function checkExecutable(executable, patch) {
 
 openScreen.addEventListener('click', async () => {
   if (playing()) {
-    if (document.fullscreenElement) await document.exitFullscreen()
-    else if (screen.requestFullscreen) await screen.requestFullscreen().catch(() => screen.classList.toggle('expanded'))
-    else screen.classList.toggle('expanded')
-    openScreen.textContent = document.fullscreenElement || screen.classList.contains('expanded') ? 'Згорнути' : 'На весь екран'
+    if (screen.classList.contains('expanded')) exitGameScreen()
+    else expandGame()
     return
   }
   diagnostic.disabled = true
@@ -215,7 +258,7 @@ let revision = 0
 button.disabled = true
 if (portable) {
   document.querySelector('#mode').hidden = false
-  document.querySelector('#hint').textContent += ' Для Play також вибери приватний ZIP зі збіркою без розпакування.'
+  document.querySelector('#hint').textContent += ' Для запуску також вибери приватний ZIP зі збіркою без розпакування.'
   diagnostic.addEventListener('change', () => {
     runtimePackage.hidden = diagnostic.checked
     prepare()
@@ -224,13 +267,16 @@ if (portable) {
 reset()
 function reset() {
   document.querySelector('#resolution').hidden = !playing()
+  pilot.required = playing()
+  document.querySelector('#checklist').textContent = inputs.filter(input => !input.closest('[hidden]'))
+    .map(input => input.parentElement.querySelector('strong').textContent + ' · ' + input.files.length).join('  /  ')
   ++revision
   worker?.terminate()
   worker = undefined
   prepared = undefined
   verifiedRuntime = undefined
   button.disabled = true
-  button.textContent = playing() ? 'Play' : 'Перевірити файли'
+  button.textContent = playing() ? 'Грати' : 'Перевірити файли'
   openScreen.disabled = true
   screen.hidden = true
   canvas.hidden = true
@@ -267,7 +313,7 @@ async function prepare() {
       if (version !== revision) return
       verifiedRuntime = verified
     }
-    worker = new Worker(new URL('./worker.mjs', import.meta.url), { type: 'module' })
+    worker = new Worker(new URL('./worker.mjs?v=10', import.meta.url), { type: 'module' })
     worker.onerror = () => fail('Не вдалося запустити розпаковувач.')
     worker.onmessage = async ({ data }) => {
       if (version !== revision) return
@@ -282,7 +328,7 @@ async function prepare() {
       if (data.files) {
         if (!navigator.gpu) return fail('Потрібен браузер із WebGPU.')
         prepared = data.files
-        output.textContent = 'Гру й оновлення підготовлено. Натисни Play.'
+        output.textContent = 'Готово до гри. DLC — ' + form.elements.addons.files.length + ', замінено файлів — ' + (data.replaced || 0)
         button.disabled = false
       } else if (loadExecutable) {
         output.textContent = 'Перевірка Title Update…'
@@ -298,13 +344,14 @@ async function prepare() {
       }
     }
     worker.postMessage({ game: form.elements.game.files[0], update: form.elements.update.files[0],
+      addons: [...form.elements.addons.files], mods: [...form.elements.mods.files],
       loadExecutable, loadGuest: playing() && loadExecutable })
   } catch (error) { fail(error.message) }
 }
 
 for (const input of inputs) input.addEventListener('change', () => {
   const file = input.files[0]
-  input.previousElementSibling.textContent = file?.name ?? 'Обрати файл'
+  input.previousElementSibling.textContent = [...input.files].map(f => f.name).join(', ') || 'Обрати файл'
   input.parentElement.classList.toggle('selected', !!file)
   prepare()
 })
@@ -313,12 +360,24 @@ form.addEventListener('submit', async event => {
   event.preventDefault()
   if (busy || button.disabled) return
   if (!prepared && openScreen.disabled) return prepare()
+  if (playing() && (!pilot.value.trim() || [...pilot.value.trim()].length > 24 || /[\p{C}]/u.test(pilot.value))) {
+    pilot.setCustomValidity('Введи нік від 1 до 24 символів.')
+    pilot.reportValidity()
+    return
+  }
   screen.hidden = false
-  screen.scrollIntoView({ block: 'start' })
   if (!playing()) {
     openScreen.click()
     return
   }
+  try { localStorage.setItem('steel-player', pilot.value.trim()) } catch {}
+  screen.tabIndex = -1
+  document.activeElement?.blur()
+  openScreen.disabled = false
+  document.querySelector('#clear-extras').disabled = true
+  screenStatus.textContent = 'Запуск гри…'
+  touchMode(navigator.maxTouchPoints ? 'p1' : 'off')
+  expandGame()
   busy = true
   diagnostic.disabled = true
   button.disabled = true
@@ -329,9 +388,19 @@ form.addEventListener('submit', async event => {
   try {
     await startGuest(files)
   } catch (error) {
+    exitGameScreen()
     output.textContent = 'Помилка запуску гри. ' + error.message
     button.textContent = 'Перезавантажити'
     button.disabled = false
     button.onclick = () => location.reload()
   }
 })
+
+function highlightSection() {
+  for (const link of document.querySelectorAll('aside a')) {
+    if (link.hash === (location.hash || '#setup')) link.setAttribute('aria-current', 'location')
+    else link.removeAttribute('aria-current')
+  }
+}
+window.addEventListener('hashchange', highlightSection)
+highlightSection()

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#0b0c0e">
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="./setup.css?v=5">
+  <link rel="stylesheet" href="./setup.css?v=10">
   <title>SteelArena-Web · ReCompiled Steel</title>
 </head>
 <body>
@@ -14,16 +14,29 @@
     <nav><a href="https://github.com/proeaz9-collab/ReCompiledSteel/blob/browser/README.txt">Guide EN</a><a href="#lobby">Лобі</a><a href="https://github.com/proeaz9-collab/ReCompiledSteel/tree/browser">GitHub</a></nav>
   </div></header>
   <main id="top">
-    <div class="hero"><div class="wrap">
-      <div class="tag">WEBGPU &nbsp; / &nbsp; WASM32</div>
-      <h1>СТАЛЬ<br><em>НА РИНГУ.</em></h1>
-      <div class="actions"><a class="action" href="#setup">До запуску ↓</a><a class="action secondary" href="#lobby">Лобі для двох</a></div>
-    </div></div>
-    <div class="wrap">
+    <div class="wrap dashboard">
+      <aside aria-label="Розділи">
+        <a href="#setup">Грати</a><a href="#files">Файли гри</a><a href="#lobby">Онлайн</a>
+        <a href="#addons">DLC та моди</a><a href="#resolution">Графіка</a><a href="#keys">Керування</a>
+      </aside>
+      <div class="content">
       <section id="setup">
-        <h2><i>01</i> Запуск гри</h2>
-        <p id="hint">Вибери два пакети Xbox 360 або два ZIP з одним пакетом у кожному. Файли обробляються на пристрої.</p>
+        <div class="banner"><div class="tag">REAL STEEL &nbsp; / &nbsp; WEBGPU</div>
+        <h1>Сталева арена</h1></div>
         <form id="packages">
+          <div class="playbox">
+            <label for="pilot">Твій нік</label>
+            <input id="pilot" maxlength="48" placeholder="Введи нік" autocomplete="nickname">
+            <button class="action" type="submit" disabled>Грати</button>
+            <output role="status" aria-live="polite"></output>
+            <progress max="1" value="0" aria-label="Підготовка файлів" hidden></progress>
+          </div>
+          <div class="summary"><h3>Перед стартом</h3>
+            <p id="checklist">Обери файли нижче.</p>
+            <p>Після старту гра відкриється на весь екран. Натисни Start або Enter на заставці.</p>
+          </div>
+          <div id="files"><h2>Файли гри</h2>
+          <p id="hint">Вибери гру й оновлення у форматі Xbox 360 або ZIP з одним пакетом. Файли залишаються на пристрої.</p></div>
           <div id="mode" hidden>
             <label><input id="diagnostic" type="checkbox"> Лише перевірити файли й WebGPU</label>
             <label id="runtime-package" class="package"><strong>Модуль запуску · ZIP</strong><span>ReCompiled-Steel-2P.zip</span><input type="file" name="runtime" accept=".zip"></label>
@@ -38,15 +51,19 @@
               <option value="360">640 × 360</option>
             </select>
           </label>
-          <button class="action" type="submit" disabled>Перевірити файли</button>
-          <output role="status" aria-live="polite"></output>
-          <progress max="1" value="0" aria-label="Підготовка файлів" hidden></progress>
+          <div id="addons"><h2>DLC та моди</h2>
+            <p>Необов’язково. Додай власні пакети DLC або ZIP з файлами на заміну за шляхами з гри. Останній мод має пріоритет.</p>
+          </div>
+          <label class="package"><strong>DLC · Xbox 360 / ZIP</strong><span>Обрати пакети</span><input type="file" name="addons" multiple></label>
+          <label class="package"><strong>Моди · ZIP</strong><span>Обрати архіви</span><input type="file" name="mods" accept=".zip" multiple></label>
+          <div class="actions"><button class="secondary" type="button" id="clear-extras">Прибрати доповнення</button><a href="#setup">↑ До запуску</a></div>
         </form>
         <section class="player" id="screen" aria-labelledby="screen-title" hidden>
           <div class="player-head"><h3 id="screen-title">Тест екрана</h3><span>WebGPU</span></div>
           <div class="stage"><canvas width="16" height="16" aria-label="Тестовий кадр WebGPU" hidden></canvas></div>
           <p>Це перевірка графіки. Для гри потрібна локальна збірка.</p>
           <button id="open-screen" class="action secondary" type="button" disabled>Тест WebGPU</button>
+          <button id="touch-switch" type="button" hidden>Кнопки</button>
           <p id="screen-status" role="status"></p>
         </section>
       </section>
@@ -60,9 +77,14 @@
           <!-- lobby -->
         </div>
       </section>
+      <section id="keys"><h2>Керування</h2>
+        <p>P1 · Стрілки, Enter — Start, Z/X/A/S — A/B/X/Y, Q/E — LB/RB, W/R — LT/RT.</p>
+        <p>P2 · I/J/K/L, P — Start, V/B/N/M — A/B/X/Y, U/O — LB/RB, Y/H — LT/RT.</p>
+        <p>Підключи геймпад і натисни кнопку або увімкни сенсорні кнопки в грі.</p></section>
       <footer>RECOMPILED STEEL &nbsp; // &nbsp; BROWSER EDITION</footer>
+      </div>
     </div>
   </main>
-  <script type="module" src="./setup.mjs?v=8"></script>
+  <script type="module" src="./setup.mjs?v=10"></script>
 </body>
 </html>

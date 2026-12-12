@@ -24,9 +24,25 @@ Without it, use the diagnostic checkbox to check the two game packages.
 
 Launch
 Open the page, choose the runtime, game and update in that order, then wait
-for Play to become available. Leave the resolution on Auto for the first run.
+for validation. Enter your nickname (up to 24 characters) and press Грати.
+The launcher remembers this name locally and fills it in for online rooms.
+It does not rename the Xbox profile. The game requests fullscreen, with a
+viewport fallback. До меню returns to the launcher without stopping play.
+Cycle the touch controls between P1, P2 (when available) and hidden.
+Leave the resolution on Auto for the first run.
 Press Enter at the title screen. Use the arrow keys to move, Z to confirm
 and X to go back. Trial copies can restrict some modes.
+
+Optional DLC and file mods
+Choose up to 32 matching Xbox 360 marketplace packages (256 MiB total),
+raw or one per ZIP. The installer checks the title and content type.
+Availability in the game depends on the runtime and the package.
+For replacement mods use ZIPs with paths matching original game files,
+optionally under game/. Supported suffixes are pac, dds, xpr, xwb, xsb,
+bik, wav, tga and png. The last selected archive wins for duplicate paths.
+Limit across all mods is 512 files and 128 MiB uncompressed. Use trusted
+mods. Executables and desktop robot.txt/OBJ mod building are unsupported.
+Changes apply only to this session. Original files stay untouched.
 
 Performance
 Auto adjusts between 360p, 540p and 720p. Choose 360p for slower graphics,

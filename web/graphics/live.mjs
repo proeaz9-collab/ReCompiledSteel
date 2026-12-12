@@ -13,14 +13,35 @@ struct Vertex {
 @vertex fn mesh(@location(0) position: vec3f, @location(1) uv: vec2f,
     @location(2) p0: vec4f, @location(3) p1: vec4f, @location(4) p2: vec4f,
     @location(5) p3: vec4f, @location(6) w0: vec4f, @location(7) w1: vec4f,
-    @location(8) w2: vec4f) -> Vertex {
+    @location(8) w2: vec4f, @location(9) normal: u32,
+    @location(10) material: u32) -> Vertex {
   let v = vec4f(position, 1.0);
   let world = vec4f(dot(w0,v), dot(w1,v), dot(w2,v), 1.0);
   let clip = vec4f(dot(p0,world), dot(p1,world), dot(p2,world), dot(p3,world));
-  return Vertex(clip, uv.yx, vec4f(1.0));
+  // Signed 10:10:10 normals in the rigid vertex declaration. Keep the
+  // identity path for crowd records and declarations without normals.
+  var light = 1.0;
+  var gloss = 0.0;
+  if (normal != 0u) {
+    let raw = vec3i(vec3u(normal << 22u, normal << 12u, normal << 2u)) >> vec3u(22u);
+    let n = vec3f(raw);
+    let rotated = vec3f(dot(w0.xyz,n), dot(w1.xyz,n), dot(w2.xyz,n));
+    let unit = rotated * inverseSqrt(max(dot(rotated, rotated), 0.001));
+    let key = dot(unit, vec3f(-0.36,0.84,0.4));
+    light = 0.74 + 0.61 * max(key,0.0);
+    gloss = pow(max(key,0.0), 12.0);
+  }
+  return Vertex(clip, uv.yx, vec4f(light, gloss, f32(material), 1.0));
 }
 @fragment fn surface(v: Vertex) -> @location(0) vec4f {
   let texel = textureSample(image, linearSampler, v.uv);
+  // The robot's BC3 atlas stores a material channel in alpha. Alpha
+  // testing is still needed for the chain-link fence and other cutouts.
+  if (v.color.z > 0.5) {
+    let base = select(texel.rgb, vec3f(0.43,0.45,0.49), v.color.z > 1.5);
+    let reflection = v.color.y * (0.16 + 0.46 * texel.a);
+    return vec4f(base * v.color.x + reflection, 1.0);
+  }
   if (texel.a < 0.1) { discard; }
   return vec4f(texel.rgb, 1.0);
 }
@@ -74,9 +95,11 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
   const meshPipeline = await device.createRenderPipelineAsync({
     layout,
     vertex: { module: program, entryPoint: 'mesh', buffers: [
-      { arrayStride: 16, attributes: [
+      { arrayStride: 24, attributes: [
         { shaderLocation: 0, offset: 0, format: 'float32x3' },
         { shaderLocation: 1, offset: 12, format: 'float16x2' },
+        { shaderLocation: 9, offset: 16, format: 'uint32' },
+        { shaderLocation: 10, offset: 20, format: 'uint32' },
       ] },
       { arrayStride: 112, stepMode: 'instance', attributes: Array.from({ length: 7 },
         (_, i) => ({ shaderLocation: i + 2, offset: i * 16, format: 'float32x4' })) },
@@ -181,19 +204,29 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
           if (index > last) last = index
         }
         if (last < first || last >= size) continue
-        const matrix = vb + (last - first + 1) * 16
+        // Legacy 2P snapshots contain only fetch slot zero. Distinguish
+        // the observed 2048x1024 BC3 armor atlas from the 640x360
+        // render target (no guest render-to-texture pass in this build).
+        const formatId = view.getUint32(record + 28, true) & 63
+        const dims = view.getUint32(record + 32, true)
+        const w = (dims & 8191) + 1, h = ((dims >>> 13) & 8191) + 1
+        const fallback = !view.getUint32(record + 12, true) || (formatId === 6 && w === 640 && h === 360)
+        const armor = stride === 32 && formatId === 20 && w === 2048 && h === 1024
+        const matrix = vb + (last - first + 1) * 24
         const end = matrix + 112
         if (end > storage.byteLength) continue
         for (let j = first; j <= last; j++) {
           const src = data + j * stride
-          const dst = vb / 4 + (j - first) * 4
+          const dst = vb / 4 + (j - first) * 6
           words[dst] = view.getUint32(src)
           words[dst + 1] = view.getUint32(src + 4)
           words[dst + 2] = view.getUint32(src + 8)
           words[dst + 3] = view.getUint32(src + stride - 4)
+          words[dst + 4] = stride === 32 && (armor || fallback) ? view.getUint32(src + 20) : 0
+          words[dst + 5] = fallback ? 2 : armor ? 1 : 0
         }
         for (let j = 0; j < 28; j++) words[matrix / 4 + j] = view.getUint32(constants + j * 4, true)
-        batches.push({ group: material(view, record, true), indexCount, vb, matrix, ib, baseVertex: -first })
+        batches.push({ group: fallback ? white.group : material(view, record, true), indexCount, vb, matrix, ib, baseVertex: -first })
         cursor = end
         meshes++
         continue
