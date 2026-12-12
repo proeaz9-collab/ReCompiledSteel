@@ -12,6 +12,7 @@ awk '/<!-- lobby -->/{while ((getline line < file) > 0) {
 {
   cat "$dir/mesh-compat.mjs"
   cat "$dir/private-runtime.mjs"
+  cat "$dir/opponent.mjs"
   cat "$dir/setup.mjs"
   printf '\n'
   cat "$dir/controller.mjs"

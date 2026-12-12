@@ -61,7 +61,7 @@ fn contact(p: vec3f, foot: vec4f) -> f32 {
   return Vertex(clip, uv.yx, vec4f(light, gloss, f32(material), dot(p3.xyz,p3.xyz)), world.xyz);
 }
 @fragment fn surface(v: Vertex) -> @location(0) vec4f {
-  let texel = textureSample(image, linearSampler, v.uv);
+  let texel = textureSampleBias(image, linearSampler, v.uv, select(0.0, -1.0, v.color.z == 1.0));
   let plane = cross(dpdx(v.world), dpdy(v.world));
   let face = plane * inverseSqrt(max(1e-15, dot(plane,plane)));
   // The robot's BC3 atlas stores a material channel in alpha. Alpha
@@ -73,15 +73,18 @@ fn contact(p: vec3f, foot: vec4f) -> f32 {
     let uv = v.uv;
     let mask = textureSampleLevel(glowMap, linearSampler, uv, 0.0);
     let atom = mask.a >= 0.5;
-    let cyan = vec3f(0.14,0.86,1.0);
-    let redLight = select(vec3f(1.0,0.15,0.045),cyan,atom && texel.r < texel.g + 0.16);
+    let cyan = vec3f(0.09,1.0,0.89);
+    let redLight = select(vec3f(1.0,0.15,0.045),cyan,atom);
     let halo = max(0.0, mask.a * 2.0 - 1.01);
     let power = mask.rgb * mask.rgb;
     let emission = redLight * power.r + vec3f(1.0,0.64,0.09) * power.g +
                    vec3f(0.26,0.54,1.0) * power.b;
     let specular = v.color.y * (0.18 + 0.52 * texel.a);
-    let metal = base * (v.color.x * 1.10 + 0.05) + specular;
-    return vec4f(metal + emission * 0.89 + cyan * halo * 0.68, 1.0);
+    let steel = max(vec3f(0.0), base * 1.23 - 0.047);
+    let logo = select(0.0, smoothstep(0.13,0.34,base.r - base.g), atom);
+    let metal = mix(base, steel, select(0.0,1.0,atom)) * (v.color.x * 1.10 + 0.05)
+                + specular * select(1.0,1.55,atom);
+    return vec4f(metal * (1.0 - logo) + cyan * logo * 1.3 + emission * select(0.89,1.34,atom) + cyan * halo * 0.96, 1.0);
   }
   let floorPlate = v.color.z > 3.5;
   if (!floorPlate && texel.a < 0.38) { discard; }
@@ -195,7 +198,7 @@ export function locateContacts(passes, vertices, out) {
   }
 }
 
-export async function attachLiveRenderer(module, canvas, status, onFrame, loader = './load-texture.mjs', height = 720, lights = null) {
+export async function attachLiveRenderer(module, canvas, status, onFrame, loader = './load-texture.mjs', height = 720, lights = null, opponent = null) {
   const { createTextureDecoder } = await import(loader)
   const adapter = await navigator.gpu?.requestAdapter()
   if (!adapter) throw new Error('WebGPU недоступний')
@@ -355,8 +358,12 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
       item = upload(decoder.decode(bytes), mesh ? wrap : sampler)
       allocated += item.size
     }
-    textures.delete(key)
-    textures.set(key, item)
+    // A font atlas may be referenced hundreds of times per frame.
+    if (item.frame !== presented) {
+      item.frame = presented
+      textures.delete(key)
+      textures.set(key, item)
+    }
     return item.group
   }
 
@@ -377,6 +384,7 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
   async function render(start) {
     const count = module._rs_draw_count()
     const view = new DataView(module.HEAPU8.buffer)
+    opponent?.begin()
     const batches = []
     const streams = new Map()
     const armorPasses = []
@@ -402,20 +410,6 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
           data = shared.data
           size = shared.size
         }
-        // Draws often reference a small slice of a shared vertex buffer.
-        // Preserve strip restart and offset the original indices at draw time.
-        let first = size, last = -1
-        const ib = cursor
-        const vb = ib + start - indices
-        if (vb > storage.byteLength) continue
-        for (let j = 0; j < indexCount; j++) {
-          const index = view.getUint16(indices + j * 2)
-          shorts[ib / 2 + j] = index
-          if (index === 65535) continue
-          if (index < first) first = index
-          if (index > last) last = index
-        }
-        if (last < first || last >= size) continue
         // Legacy 2P snapshots contain only fetch slot zero. Distinguish
         // the observed 2048x1024 BC3 armor atlas from the 640x360
         // render target (no guest render-to-texture pass in this build).
@@ -441,6 +435,20 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
           (view.getFloat32(constants + 76, true) !== 0 ||
            view.getFloat32(constants + 92, true) !== 0 ||
            view.getFloat32(constants + 108, true) !== 0))
+        // Draws often reference a small slice of a shared vertex buffer.
+        // Preserve strip restart and offset the original indices at draw time.
+        let first = size, last = -1
+        const ib = cursor
+        const vb = ib + start - indices
+        if (vb > storage.byteLength) continue
+        for (let j = 0; j < indexCount; j++) {
+          const index = view.getUint16(indices + j * 2)
+          shorts[ib / 2 + j] = index
+          if (index === 65535) continue
+          if (index < first) first = index
+          if (index > last) last = index
+        }
+        if (last < first || last >= size) continue
         const matrix = vb + (last - first + 1) * 24
         const end = matrix + 112
         if (end > storage.byteLength) continue
@@ -477,6 +485,7 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
       }
       if (![12, 20].includes(stride) || Math.abs(scaleX * 1280 - 2) > 0.01 ||
           Math.abs(scaleY * 720 - 2) > 0.01) continue
+      if (stride === 20 && opponent) opponent.hud(view.getUint32(record+16,true), view, data)
       const group = stride === 12 ? white.group : material(view, record)
       const red = view.getFloat32(record + 64, true)
       const green = view.getFloat32(record + 68, true)
@@ -512,6 +521,7 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
       locateContacts(armorPasses, floats, contacts)
       device.queue.writeBuffer(stage, 0, contacts)
     }
+    opponent?.tick(cursor ? contacts : null)
     if (nextHeight !== height) resize(nextHeight)
     if (cursor) device.queue.writeBuffer(geometry, 0, storage, 0, cursor)
     if (used && (!buffer || buffer.size < used * 4)) {
@@ -713,7 +723,7 @@ function softenLights(pixels) {
     for (let x = 0; x < 1024; x++) {
       const i = y * 1024 + x
       const red = pixels[i * 4]
-      if (red < 128) continue
+      if (red < 48) continue
       for (let j = Math.max(-9, -x); j <= Math.min(9, 1023-x); j++)
         row[i+j] += Math.floor(red * (10-Math.abs(j)) / 100)
     }
@@ -722,7 +732,7 @@ function softenLights(pixels) {
     let sum = 0
     for (let j = -9; j <= 9; j++)
       sum += (row[i+j*1024] || 0) * (10-Math.abs(j))
-    pixels[i*4+3] = 128 + Math.floor(sum / 200)
+    pixels[i*4+3] = 128 + Math.min(127, Math.floor(sum / 110))
   }
 }
 

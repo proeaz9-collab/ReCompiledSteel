@@ -1,6 +1,6 @@
 // Compatibility adapter for the exact original 2P capture ABI. The user's
 // ZIP stays untouched. Never apply offsets to a different compiler output.
-async function meshRuntime(blob) {
+async function meshRuntime(blob, crowd = true) {
   const src = new Uint8Array(await blob.arrayBuffer())
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', src))
   if (Array.from(digest, x => x.toString(16).padStart(2,'0')).join('') !==
@@ -61,7 +61,9 @@ async function meshRuntime(blob) {
       0x0b,0x0b,
     0x0b,
   ]
-  const branches = [14,17,...Array.from({length:17},(_,i)=>[0,4,16].includes(i)?0:1),1]
+  // Skip the arena audience (28-byte stream) before copying guest geometry.
+  const strides = crowd ? [0,4,16] : [4,16]
+  const branches = [14,17,...Array.from({length:17},(_,i)=>strides.includes(i)?0:1),1]
   const growth = body.length + branches.length - 8
   const parts = []
   let from = 0

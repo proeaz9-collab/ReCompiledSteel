@@ -145,7 +145,7 @@ h3 { font-size:1.45rem;color:var(--accent) }
 #screen.expanded>button { color:white }
 .expanded #open-screen { left:max(12px,env(safe-area-inset-left)) }
 .expanded #touch-switch { right:max(12px,env(safe-area-inset-right)) }
-.expanded[data-pad=p1]>div:has([aria-label=P1]),.expanded[data-pad=p2]>div:has([aria-label=P2]) { display:block }
+.expanded[data-pad=p1]>div:has([aria-label=P1]) { display:block }
 .expanded .controller { position:absolute; inset:auto max(10px,env(safe-area-inset-right)) max(12px,env(safe-area-inset-bottom)) max(10px,env(safe-area-inset-left)); --key:clamp(36px,min(7vw,10vh),64px); grid-template-columns:repeat(3,var(--key)) 1fr repeat(4,var(--key)); grid-template-rows:repeat(3,var(--key)); gap:5px; pointer-events:none }
 .expanded .controller button { min-height:0; padding:0; background:#14161b85; color:white; border:1px solid #ffffff88; border-radius:32px; pointer-events:auto; font-size:clamp(.64rem,1.6vw,.95rem) }
 .expanded .controller button:active { background:#d5f86585 }
@@ -184,3 +184,8 @@ h3 { font-size:1.45rem;color:var(--accent) }
   #addons,.presets { grid-template-columns:minmax(0,1fr) }
   .presets label { padding:12px }
 }
+
+.pad-option { display:flex; flex-wrap:wrap; align-items:center; gap:12px; margin:16px 0; font-weight:700 }
+.pad-option select { color:white; background:#222633; border:1px solid #61687e; padding:10px; border-radius:8px; font:inherit }
+.pad-option input { width:20px; height:20px; accent-color:var(--accent,#ff643e) }
+#screen[data-pad=off] > div:has([aria-label=P1]) { display:none }

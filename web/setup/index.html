@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#0b0c0e">
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="./setup.css?v=12">
+  <link rel="stylesheet" href="./setup.css?v=13">
   <title>SteelArena-Web · ReCompiled Steel</title>
 </head>
 <body>
@@ -63,6 +63,8 @@
           <label><input type="radio" name="quality" value="720"><strong>Висока</strong><span>1280 × 720 · HD</span></label>
           <label><input type="radio" name="quality" value="1080"><strong>Ультра</strong><span>1920 × 1080 · Full HD</span></label>
         </div>
+        <label class="pad-option"><input type="checkbox" id="crowd"> Глядачі на трибунах</label>
+        <p>Для кращої швидкості залиш вимкненим. Зміна діє після запуску гри.</p>
         <p id="quality-info"></p>
         <a class="action" href="#setup">До гри →</a>
       </section>
@@ -86,13 +88,17 @@
         </div>
       </section>
       <section id="keys" data-page hidden><h2>Керування</h2>
-        <p>P1 · Стрілки, Enter — Start, Z/X/A/S — A/B/X/Y, Q/E — LB/RB, W/R — LT/RT.</p>
-        <p>P2 · I/J/K/L, P — Start, V/B/N/M — A/B/X/Y, U/O — LB/RB, Y/H — LT/RT.</p>
-        <p>Підключи геймпад і натисни кнопку або увімкни сенсорні кнопки в грі.</p></section>
+        <label class="pad-option">Екранні кнопки
+          <select id="pad-mode"><option value="auto">Автоматично</option><option value="p1">Показати</option><option value="off">Приховати</option></select>
+        </label>
+        <p id="device-status">Підключи геймпад через Bluetooth або USB й натисни кнопку після запуску гри.</p>
+        <p>Стрілки для руху, Enter для Start, Z/X/A/S для A/B/X/Y, Q/E для LB/RB, W/R для LT/RT.</p>
+        <p>У Match Modes → Multiplayer суперником буде бот. Коли друг підключиться через «Онлайн», керування суперником перейде до нього.</p>
+      </section>
       <footer>RECOMPILED STEEL &nbsp; // &nbsp; BROWSER EDITION</footer>
       </div>
     </div>
   </main>
-  <script type="module" src="./setup.mjs?v=15"></script>
+  <script type="module" src="./setup.mjs?v=16"></script>
 </body>
 </html>

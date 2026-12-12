@@ -16,7 +16,7 @@ async function verifyRuntime(file) {
   return new Blob([bytes])
 }
 
-async function openRuntime(verified) {
+async function openRuntime(verified, crowd) {
   const { ZipReader, BlobReader, BlobWriter } = await import('./zip.mjs')
   const zip = new ZipReader(new BlobReader(verified), { useWebWorkers: false })
   const urls = []
@@ -38,7 +38,7 @@ async function openRuntime(verified) {
       return url(new Blob([source], { type: 'text/javascript' }))
     }
     const guest = await script('guest.mjs')
-    const binary = await meshRuntime(await read('guest.wasm', 'application/wasm'))
+    const binary = await meshRuntime(await read('guest.wasm', 'application/wasm'), crowd)
     const decoder = await script('texture_decoder.mjs')
     const texture = url(await read('texture_decoder.wasm', 'application/wasm'))
     const loader = await script('load-texture.mjs', [

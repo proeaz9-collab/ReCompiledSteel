@@ -27,12 +27,38 @@ for (const [source, target] of [[pilot, lobbyName], [lobbyName, pilot]]) {
     pilot.setCustomValidity('')
   })
 }
-function touchMode(value) {
-  screen.dataset.pad = value
-  touchSwitch.textContent = value === 'off' ? 'Кнопки' : value.toUpperCase() + ' ⇄'
+const padMode = document.querySelector('#pad-mode')
+const crowd = document.querySelector('#crowd')
+let connectedPad = ''
+try {
+  crowd.checked = localStorage.getItem('steel-crowd') === 'true'
+  const mode = localStorage.getItem('steel-pad')
+  if (['auto','off','p1'].includes(mode)) padMode.value = mode
+} catch {}
+crowd.onchange = () => {
+  try { localStorage.setItem('steel-crowd', String(crowd.checked)) } catch {}
 }
-touchSwitch.onclick = () => touchMode(screen.dataset.pad === 'off' ? 'p1' :
-  screen.dataset.pad === 'p1' && screen.querySelector('[aria-label="P2"]') ? 'p2' : 'off')
+function syncPad() {
+  const show = padMode.value === 'p1' || (padMode.value === 'auto' && !connectedPad && navigator.maxTouchPoints > 0)
+  screen.dataset.pad = show ? 'p1' : 'off'
+  touchSwitch.textContent = show ? 'Сховати' : 'Кнопки'
+  touchSwitch.setAttribute('aria-pressed', String(show))
+  if (!show) screen.dispatchEvent(new Event('pad-hide'))
+}
+padMode.onchange = () => {
+  try { localStorage.setItem('steel-pad', padMode.value) } catch {}
+  syncPad()
+}
+touchSwitch.onclick = () => {
+  padMode.value = screen.dataset.pad === 'off' ? 'p1' : 'off'
+  padMode.onchange()
+}
+function onDevice(name, blocked) {
+  connectedPad = name
+  document.querySelector('#device-status').textContent = blocked ? 'Браузер заблокував доступ до геймпада.' :
+    name ? 'Підключено · ' + name : 'Натисни кнопку на підключеному геймпаді.'
+  syncPad()
+}
 function expanded(on) {
   screen.classList.toggle('expanded', on)
   document.body.classList.toggle('in-game', on)
@@ -68,7 +94,7 @@ function configurePlayer() {
   canvas.setAttribute('aria-label', 'Кадр гри')
   if (!screen.classList.contains('expanded')) openScreen.textContent = 'На весь екран'
   openScreen.hidden = false
-  screen.querySelector('p').textContent = 'Локальна гра вдвох · Match Modes → Multiplayer. Натисни Start другого гравця у збірці 2P.'
+  screen.querySelector('p').textContent = 'Match Modes → Multiplayer · У збірці 2P бот приєднається автоматично. Після READY натисни A.'
   button.textContent = 'Грати'
 }
 
@@ -107,7 +133,8 @@ async function startGuest(files) {
   const resolution = document.querySelector('[name=quality]:checked')
   for (const choice of qualities) choice.disabled = true
   document.querySelector('#quality-info').textContent = 'Щоб змінити якість, зупини гру.'
-  const runtime = verifiedRuntime ? await openRuntime(verifiedRuntime) : null
+  crowd.disabled = true
+  const runtime = verifiedRuntime ? await openRuntime(verifiedRuntime, crowd.checked) : null
   verifiedRuntime = undefined
   if (runtime) window.addEventListener('pagehide', event => {
     if (!event.persisted) runtime.release()
@@ -151,16 +178,9 @@ async function startGuest(files) {
     onExit: status => stop('Гостьовий потік завершено з кодом ' + status),
   })
   if (!stopped) {
-    let remote = false
-    let local = [0, 0, 0, 0, 0, 0, 0]
     const second = module._rs_update_pad2
-    detach = attachController({
-      _rs_pad_polls: module._rs_pad_polls, _rs_update_pad: module._rs_update_pad,
-      _rs_update_pad2: second && ((...state) => {
-        local = state
-        if (!remote) second(...state)
-      }),
-    }, screen)
+    const opponent = second ? createOpponent(second) : null
+    detach = attachController({ _rs_update_pad: module._rs_update_pad, onDevice }, screen)
     button.textContent = 'Зупинити'
     button.type = 'button'
     button.disabled = false
@@ -168,7 +188,7 @@ async function startGuest(files) {
     try {
       screenStatus.textContent = 'Очікування викликів малювання…'
       let frameListener
-      closeRenderer = await attachLiveRenderer(module, canvas, screenStatus, () => frameListener?.(), runtime?.loader, Number(resolution.value), lights)
+      closeRenderer = await attachLiveRenderer(module, canvas, screenStatus, () => frameListener?.(), runtime?.loader, Number(resolution.value), lights, opponent)
       if (stopped) closeRenderer()
       else {
         openScreen.disabled = false
@@ -179,9 +199,7 @@ async function startGuest(files) {
             return () => { frameListener = undefined }
           },
           reserve(value) {
-            remote = value
-            if (remote) second(0, 0, 0, 0, 0, 0, 0)
-            else second(...local)
+            opponent.reserve(value)
           },
         } }))
       }
@@ -377,7 +395,7 @@ form.addEventListener('submit', async event => {
   openScreen.disabled = false
   document.querySelector('#clear-extras').disabled = true
   screenStatus.textContent = 'Запуск гри…'
-  touchMode(navigator.maxTouchPoints ? 'p1' : 'off')
+  syncPad()
   expandGame()
   busy = true
   diagnostic.disabled = true

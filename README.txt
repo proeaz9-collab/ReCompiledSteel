@@ -35,7 +35,10 @@ for validation. Enter your nickname (up to 24 characters) and press Грати.
 The launcher remembers this name locally and fills it in for online rooms.
 It does not rename the Xbox profile. The game requests fullscreen, with a
 viewport fallback. До меню returns to the launcher without stopping play.
-Cycle the touch controls between P1, P2 (when available) and hidden.
+In Керування, choose automatic, visible or hidden touch buttons. In auto
+mode a standard USB or Bluetooth controller hides touch controls. Press any
+gamepad button to let the browser detect it. Toggle with Сховати / Кнопки.
+Audience rendering is opt-in under Графіка to reduce frame cost.
 Use Графіка for quality, DLC та моди for add-ons, Онлайн for the lobby
 and Керування for controls. Switching tabs preserves selected files.
 Your browser remembers the graphics preset. Choose it before starting.
@@ -62,13 +65,15 @@ are counted separately from guest swap requests. Neither measures latency.
 If the canvas stays black, try adding ?readback to the launcher URL.
 This forces a slower copy through a 2D canvas. Keep the host tab visible.
 
-Local multiplayer
-Select Match Modes, then Multiplayer. At robot selection, press Start on P2.
-Two standard gamepads and on-screen controls are also supported.
+Playing against the bot (2P runtime, original TU3 menus)
+Select Match Modes, then Multiplayer. The bot joins automatically and
+chooses the default opponent and color. Choose your own robot, confirm
+its color and press A (Z) when both sides show READY. The bot uses HUD
+markers and distance, so menu replacement mods can break detection.
+Only the first connected standard gamepad controls the local player.
 
              Move         Start   Back        A B X Y   LB RB   LT RT
-Player 1     Arrow keys   Enter   Escape      Z X A S   Q  E    W  R
-Player 2     I J K L      P       Backspace   V B N M   U  O    Y  H
+Player       Arrow keys   Enter   Escape      Z X A S   Q  E    W  R
 
 Remote play with a friend
 The host needs the 2P runtime and a compatible HTTPS lobby server. GitHub
