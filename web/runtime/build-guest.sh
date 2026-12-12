@@ -21,7 +21,7 @@ cp -- "$web/serve.py" "$web/controller.mjs" "$output/"
 flags=(-std=c++23 -O1 -msimd128 -fexceptions -pthread -sMEMORY64=0
     -DREXGLUE_WASM_PAGED_MEMORY=1 -DREXGLUE_WEB_GUEST_MEMORY=1
     -I"$runtime" -I"$generated" -I"$src"
-    -isystem "$sdk/include" -isystem "$sdk/thirdparty/simde"
+    -isystem "$sdk/thirdparty/xxHash" -isystem "$sdk/include" -isystem "$sdk/thirdparty/simde"
     -isystem "$sdk/thirdparty/fmt/include" -isystem "$sdk/thirdparty/spdlog/include"
     -isystem "$sdk/thirdparty/tomlplusplus/include")
 # Keep intermediate objects out of the served directory.
@@ -36,8 +36,11 @@ printf '%s\0' "$generated"/*.cpp | xargs -0 -n1 -P "${JOBS:-4}" bash -c '
 "${EMXX:-em++}" "${flags[@]}" -g2 -sSTACK_SIZE=2097152 -sDEFAULT_PTHREAD_STACK_SIZE=2097152 \
     -sPTHREAD_POOL_SIZE=12 -sPROXY_TO_PTHREAD=1 -sASYNCIFY=1 -sASYNCIFY_IGNORE_INDIRECT=1 \
     -sEXIT_RUNTIME=1 -sALLOW_MEMORY_GROWTH=1 -sENVIRONMENT=web,worker \
-    -sEXPORTED_RUNTIME_METHODS=FS -sMODULARIZE=1 -sEXPORT_ES6=1 \
-    "$src/realsteel_gpu.cpp" "$runtime/guest_entry.cpp" "$objects/"*.o \
+    -sEXPORTED_RUNTIME_METHODS=FS,HEAPU8 -sMODULARIZE=1 -sEXPORT_ES6=1 \
+    "$src/realsteel_gpu.cpp" "$runtime/guest_entry.cpp" "$runtime/live_draw.cpp" "$objects/"*.o \
     "$sdk_lib/"{librexruntime.a,libSDL3.a,libfmt.a,libspdlog.a,libxxhash.a,libaes128.a,libmspack.a,libo1heap.a} \
     "$ffmpeg/lib/"{libavcodec.a,libavutil.a} -o "$output/guest.mjs"
+"$runtime/../graphics/build-smoke-test.sh" "$objects/decoder"
+cp -- "$objects/decoder/"{load-texture.mjs,texture_decoder.mjs,texture_decoder.wasm} \
+    "$runtime/../graphics/live.mjs" "$output/"
 printf 'export const includesRuntime = true\nexport const includesGuest = true\n' > "$output/runtime-config.mjs"

@@ -103,3 +103,8 @@ progress { width: 100%; height: .55rem; margin-top: .6rem; accent-color: var(--a
 .controller { display: grid; grid-template-columns: repeat(4, 1fr); gap: .5rem; }
 .controller button { min-height: 48px; color: var(--paper); background: #282522; border: 1px solid var(--line); touch-action: none; user-select: none; }
 .controller button:active { background: var(--accent); color: var(--base); }
+
+.stage.live canvas { width: 100%; height: auto; image-rendering: auto; }
+.player:fullscreen, .player.expanded { position: fixed; inset: 0; z-index: 10; background: #090909; overflow: auto; }
+.player:is(:fullscreen, .expanded) .stage { width: min(100%, 125vh); margin: 0 auto; }
+.player:is(:fullscreen, .expanded) .player-head, .player:is(:fullscreen, .expanded) > p:first-of-type { display: none; }

@@ -68,9 +68,12 @@ int main() {
     assert(!memory.MapContiguous(0xA000F000u, 0x4000));
     assert(!memory.MappedPointer(0xA000F000u, 1));
     assert(!memory.UnmapContiguous(0xA0010000u, 0x2000));
+    assert(memory.Store<uint8_t>(0xA0010010u, 77));
     assert(memory.UnmapContiguous(0xC0010000u, 0x3000));
+    assert(!memory.Load(0xA0010010u, byte));
     assert(!memory.Load(0xE000FFFFu, half));
     assert(memory.MapContiguous(0xA0010000u, 0x3000));
+    assert(memory.Load(0xA0010010u, byte) && byte == 0);
     assert(memory.Load(0xA0010FFFu, half) && half == 0);
     assert(!memory.MapContiguous(0x7FFFF000u, 0x2000));
     std::puts("WASM guest memory smoke test passed");

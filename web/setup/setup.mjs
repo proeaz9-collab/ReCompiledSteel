@@ -15,9 +15,11 @@ const loadExecutable = includesRuntime && await enableThreadedRuntime()
 if (includesGuest) {
   document.querySelector('#screen-title').textContent = 'Керування'
   screen.querySelector('span').textContent = 'Wasm32'
-  screen.querySelector('.stage').hidden = true
-  screen.querySelector('p').textContent = 'Діагностика запуску без зображення гри. Стрілки, Enter, Esc, Z/X/A/S, Q/E або стандартний геймпад.'
-  openScreen.hidden = true
+  screen.querySelector('.stage').classList.add('live')
+  canvas.setAttribute('aria-label', 'Кадр гри')
+  openScreen.textContent = 'На весь екран'
+  openScreen.hidden = false
+  screen.querySelector('p').textContent = 'Експериментальний рендеринг 2D. Стрілки, Enter, Esc, Z/X/A/S, Q/E або стандартний геймпад.'
   button.textContent = 'Запустити діагностику'
 }
 
@@ -50,10 +52,13 @@ async function startGuest(files) {
   const { default: boot } = await import('./guest.mjs')
   const { attachController } = await import('./controller.mjs')
   let detach
+  let closeRenderer
   let stopped = false
   const stop = message => {
     stopped = true
     detach?.()
+    closeRenderer?.()
+    openScreen.disabled = true
     output.textContent = message
     button.disabled = false
   }
@@ -82,6 +87,15 @@ async function startGuest(files) {
     button.type = 'button'
     button.disabled = false
     button.onclick = () => location.reload()
+    try {
+      screenStatus.textContent = 'Очікування викликів малювання…'
+      const { attachLiveRenderer } = await import('./live.mjs')
+      closeRenderer = await attachLiveRenderer(module, canvas, screenStatus)
+      if (stopped) closeRenderer()
+      else openScreen.disabled = false
+    } catch (error) {
+      screenStatus.textContent = 'Помилка рендерингу. ' + error.message
+    }
   }
 }
 
@@ -113,6 +127,13 @@ async function checkExecutable(executable, patch) {
 }
 
 openScreen.addEventListener('click', async () => {
+  if (includesGuest) {
+    if (document.fullscreenElement) await document.exitFullscreen()
+    else if (screen.requestFullscreen) await screen.requestFullscreen().catch(() => screen.classList.toggle('expanded'))
+    else screen.classList.toggle('expanded')
+    openScreen.textContent = document.fullscreenElement || screen.classList.contains('expanded') ? 'Згорнути' : 'На весь екран'
+    return
+  }
   openScreen.disabled = true
   button.disabled = true
   screenStatus.textContent = 'Перевірка графіки…'

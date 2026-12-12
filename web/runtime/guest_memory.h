@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -20,6 +21,7 @@ namespace realsteel::web {
 // accesses to guest bytes and keep mapped pointers alive during use.
 class alignas(32) GuestMemory {
 public:
+    ~GuestMemory() { ++generation_; }
     bool Map(uint32_t guest_address, uint64_t size);
 
     // Give a page-aligned SDK allocation one stable backing, including across
@@ -43,14 +45,14 @@ public:
     template <typename T>
     bool Load(uint32_t address, T& value) const {
         static_assert(Supported<T>());
-        std::shared_lock lock(mutex_);
-        if (const auto* data = Contiguous(address, sizeof(T))) {
+        if (const auto* data = CachedBytes(address, sizeof(T))) {
             T raw;
             std::memcpy(&raw, data, sizeof(T));
             value = BigEndian(raw);
             return true;
         }
         if (!Fits(address, sizeof(T))) return false;
+        std::shared_lock lock(mutex_);
         T result = 0;
         for (unsigned i = 0; i < sizeof(T); ++i) {
             const auto* byte = Contiguous(address + i, 1);
@@ -64,13 +66,13 @@ public:
     template <typename T>
     bool Store(uint32_t address, T value) {
         static_assert(Supported<T>());
-        std::shared_lock lock(mutex_);
-        if (auto* data = Contiguous(address, sizeof(T))) {
+        if (auto* data = CachedBytes(address, sizeof(T))) {
             const T raw = BigEndian(value);
             std::memcpy(data, &raw, sizeof(T));
             return true;
         }
         if (!Fits(address, sizeof(T))) return false;
+        std::shared_lock lock(mutex_);
         std::array<uint8_t*, sizeof(T)> bytes;
         for (unsigned i = 0; i < sizeof(T); ++i) {
             bytes[i] = Contiguous(address + i, 1);
@@ -93,12 +95,36 @@ private:
     struct Block {
         uint32_t first_page;
         uint32_t page_count;
-        std::unique_ptr<uint8_t, decltype(&std::free)> bytes;
+        std::shared_ptr<uint8_t> bytes;
     };
     using PageTable = std::array<Block*, kTableSize>;
     mutable std::shared_mutex mutex_;
     std::array<std::unique_ptr<PageTable>, kTableSize> tables_{};
     std::unordered_map<uint32_t, Block> blocks_;
+
+    // Guest instructions repeatedly touch the same few pages. Each worker
+    // keeps its own backing references so concurrent unmapping cannot free
+    // the bytes during a scalar access. A generation change invalidates all
+    // hits, including when a runtime is recreated at the same address.
+    inline static std::atomic<uint64_t> generation_{1};
+    struct CachedPage {
+        uint64_t generation = 0;
+        const GuestMemory* owner = nullptr;
+        uint32_t number = 0;
+        std::shared_ptr<uint8_t> data;
+    };
+    uint8_t* CachedBytes(uint32_t address, unsigned size) const {
+        if (size > PageRemaining(address)) return nullptr;
+        static thread_local std::array<CachedPage, 16> pages{};
+        const auto number = address >> kPageBits;
+        auto& page = pages[number % pages.size()];
+        if (page.owner != this || page.number != number ||
+            page.generation != generation_.load(std::memory_order_acquire)) {
+            if (!FillCache(page, number)) return nullptr;
+        }
+        return page.data.get() + (address & kPageMask);
+    }
+    bool FillCache(CachedPage& page, uint32_t number) const;
 
     static constexpr bool Fits(uint32_t address, uint64_t size) {
         return size <= (uint64_t{1} << 32) - address;

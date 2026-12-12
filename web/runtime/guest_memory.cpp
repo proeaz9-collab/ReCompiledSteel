@@ -33,6 +33,17 @@ GuestMemory::Block* GuestMemory::FindBlock(uint32_t page_number) const {
     return table ? (*table)[page_number & kTableMask] : nullptr;
 }
 
+bool GuestMemory::FillCache(CachedPage& page, uint32_t number) const {
+    std::shared_lock lock(mutex_);
+    const auto address = Canonical(number << kPageBits);
+    const auto* block = FindBlock(address >> kPageBits);
+    if (!block) return false;
+    const auto offset = address - (block->first_page << kPageBits);
+    page = {generation_.load(std::memory_order_acquire), this, number,
+            std::shared_ptr<uint8_t>(block->bytes, block->bytes.get() + offset)};
+    return true;
+}
+
 bool GuestMemory::MapBlock(uint32_t first_page, uint32_t page_count) {
     const uint32_t last_page = first_page + page_count - 1;
     try {
@@ -94,6 +105,7 @@ bool GuestMemory::UnmapContiguous(uint32_t address, uint64_t size) {
     for (uint32_t page = first_page; page < first_page + page_count; ++page) {
         (*tables_[page >> kTableBits])[page & kTableMask] = nullptr;
     }
+    ++generation_;
     blocks_.erase(first_page);
     return true;
 }

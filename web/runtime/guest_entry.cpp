@@ -13,12 +13,14 @@
 #include <rex/input/input_system.h>
 #include <emscripten/emscripten.h>
 #include <mutex>
+#include <deque>
 
 namespace rex::input {
 namespace {
 constexpr auto pad = static_cast<DeviceId>(1);
 std::mutex state_mutex;
 X_INPUT_STATE state{};
+std::deque<X_INPUT_KEYSTROKE> strokes;
 std::atomic<unsigned> polls{0};
 
 class BrowserPad final : public InputDriver {
@@ -56,7 +58,15 @@ class BrowserPad final : public InputDriver {
     }
 
     X_RESULT SetDeviceVibration(DeviceId, X_INPUT_VIBRATION*) override { return X_ERROR_SUCCESS; }
-    X_RESULT GetDeviceKeystroke(DeviceId, uint32_t, X_INPUT_KEYSTROKE*) override { return X_ERROR_EMPTY; }
+    X_RESULT GetDeviceKeystroke(DeviceId id, uint32_t, X_INPUT_KEYSTROKE* output) override {
+        if (id != pad) return X_ERROR_DEVICE_NOT_CONNECTED;
+        std::lock_guard lock(state_mutex);
+        if (strokes.empty()) return X_ERROR_EMPTY;
+        if (!output) return X_ERROR_INVALID_PARAMETER;
+        *output = strokes.front();
+        strokes.pop_front();
+        return X_ERROR_SUCCESS;
+    }
 };
 }  // namespace
 
@@ -66,6 +76,19 @@ extern "C" EMSCRIPTEN_KEEPALIVE void rs_update_pad(int buttons, int lt, int rt,
                                                     int lx, int ly, int rx, int ry) {
     std::lock_guard lock(state_mutex);
     state.packet_number = static_cast<uint32_t>(state.packet_number) + 1;
+    // The menus read XInput keystrokes, including taps between state polls.
+    constexpr uint16_t keys[] = {0x5810, 0x5811, 0x5812, 0x5813, 0x5814, 0x5815,
+                                 0x5816, 0x5817, 0x5805, 0x5804, 0, 0,
+                                 0x5800, 0x5801, 0x5802, 0x5803};
+    const unsigned changed = static_cast<uint16_t>(state.gamepad.buttons) ^ buttons;
+    for (unsigned i = 0; i < 16; ++i) {
+        if (!keys[i] || !(changed & (1u << i))) continue;
+        X_INPUT_KEYSTROKE stroke{};
+        stroke.virtual_key = keys[i];
+        stroke.flags = (buttons & (1u << i)) ? X_INPUT_KEYSTROKE_KEYDOWN : X_INPUT_KEYSTROKE_KEYUP;
+        if (strokes.size() == 64) strokes.pop_front();
+        strokes.push_back(stroke);
+    }
     state.gamepad.buttons = buttons;
     state.gamepad.left_trigger = lt;
     state.gamepad.right_trigger = rt;
@@ -83,8 +106,9 @@ std::unique_ptr<InputSystem> BrowserInput(bool) {
 }
 }  // namespace rex::input
 
-// This probe records the native present hook without a graphics device.
+void PublishGuestFrame();
 void RealSteelSwapHook() {
+    PublishGuestFrame();
     static std::atomic<unsigned> swaps{0};
     const auto count = ++swaps;
     if (count == 1 || count % 120 == 0) {

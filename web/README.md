@@ -131,9 +131,13 @@ Open http://127.0.0.1:8080 and select the base package and Title Update 3.
 The private Wasm module contains translated guest functions. Keep it outside
 the repository and Pages. The browser mounts the extracted files in memory,
 runs the guest entry point and reports swap calls and controller polls.
-The GPU service handles guest synchronization. A renderer for live draws
-is still needed to show the menu and fights. Swap counts measure requests
-to present, not rendered frames. Stop the session with the stop button.
+The GPU service handles guest synchronization. The live WebGPU path
+draws solid and textured screen-space quads at 1280×720. It covers the
+title screen and menu overlays. Indexed 3D geometry, lighting and scene
+render targets still need a live renderer. Swap counts measure requests
+to present, not rendered frames. For software adapters that fail to
+present a WebGPU canvas, open http://127.0.0.1:8080/?readback to copy
+the offscreen WebGPU result through a 2D canvas. Stop the session with the stop button.
 Keyboard controls are arrows, Enter, Escape, Z/X/A/S and Q/E. A standard
 Gamepad API controller or the on-screen buttons also feed player one.
 
