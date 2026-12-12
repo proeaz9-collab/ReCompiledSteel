@@ -385,6 +385,7 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
     let item = textures.get(key)
     if (!item) {
       const address = view.getUint32(start + 8, true)
+      if (!address || length > view.byteLength - address) return white.group
       const bytes = new Uint8Array(36 + length)
       const header = new Uint32Array(bytes.buffer, 0, 9)
       header.set([0x52535458, 1])
@@ -420,6 +421,7 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
   async function render(start) {
     const started = performance.now()
     const count = module._rs_draw_count()
+    module.refreshFrameHeap?.()
     const view = new DataView(module.HEAPU8.buffer)
     opponent?.begin()
     const batches = []

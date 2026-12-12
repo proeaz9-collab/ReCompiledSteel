@@ -31,6 +31,11 @@ async function openRuntime(verified, crowd) {
     const read = (name, type) => entries.get(name).getData(new BlobWriter(type), { checkSignature: true })
     const script = async (name, replacements = []) => {
       let source = await (await read(name, 'text/javascript')).text()
+      // A pthread may grow shared memory without refreshing the main
+      // thread's exported HEAPU8. Use the guest's own view refresh hook.
+      if (name === 'guest.mjs' && source.includes('function growMemViews()')) {
+        source = source.replace('function growMemViews()', 'Module["refreshFrameHeap"] = growMemViews;\nfunction growMemViews()')
+      }
       for (const [key, value] of replacements) {
         if (!source.includes(key)) throw new Error('Несумісний модуль ' + name)
         source = source.replace(key, value)
