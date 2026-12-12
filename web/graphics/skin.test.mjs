@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { skinVertex } from './live.mjs'
+import { skinVertex, sameArmorPass } from './live.mjs'
 
 function fixture() {
   const view = new DataView(new ArrayBuffer(1024))
@@ -36,4 +36,18 @@ test('two-bone armor blends translations but rotates normals without translating
   assert.equal(skinVertex(view, 0, 64, dst, 0), 513)
   view.setUint32(28, 0xffffff14)
   assert.equal(skinVertex(view, 0, 64, dst, 0), -1)
+})
+
+test('copied armor passes require the same camera and complete index strip', () => {
+  const a = { indexCount: 4, ib: 0, matrix: 0, baseVertex: -3 }
+  const b = { ...a, ib: 8, matrix: 64 }
+  const indices = Uint16Array.of(3, 7, 5, 6, 3, 7, 5, 6)
+  const camera = new Uint32Array(32)
+  const matches = () => sameArmorPass(a, b, indices, camera)
+  assert.equal(matches(), true)
+  camera[31] = 1
+  assert.equal(matches(), false)
+  camera[31] = 0
+  indices[7] = 4
+  assert.equal(matches(), false)
 })

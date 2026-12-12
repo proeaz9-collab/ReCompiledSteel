@@ -88,6 +88,17 @@ export function skinVertex(view, src, palette, floats, dst, stride = 44) {
   return normal
 }
 
+// A prepass can copy the rigid mesh to a different address. Compare
+// the camera and full strip before suppressing any large unskinned copy.
+export function sameArmorPass(a, b, shorts, words) {
+  if (a.indexCount !== b.indexCount || a.baseVertex !== b.baseVertex) return false
+  for (let i = 0; i < 16; ++i)
+    if (words[a.matrix / 4 + i] !== words[b.matrix / 4 + i]) return false
+  for (let i = 0; i < a.indexCount; ++i)
+    if (shorts[a.ib / 2 + i] !== shorts[b.ib / 2 + i]) return false
+  return true
+}
+
 export async function attachLiveRenderer(module, canvas, status, onFrame, loader = './load-texture.mjs', height = 720) {
   const { createTextureDecoder } = await import(loader)
   const adapter = await navigator.gpu?.requestAdapter()
@@ -226,7 +237,7 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
     const view = new DataView(module.HEAPU8.buffer)
     const batches = []
     const streams = new Map()
-    const armorStreams = new Set()
+    const armorPasses = []
     let used = 0, cursor = 0, meshes = 0
     for (let i = 0; i < count; ++i) {
       const record = start
@@ -279,8 +290,6 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
         const fallback = !view.getUint32(record + 12, true)
         const armor = stride !== 28 && formatId === 20 && w === 2048 && h === 1024
         if (stride === 44 && !armor) continue
-        const identified = stream >= 64
-        if (identified && armor) armorStreams.add(stream)
         // Stage-light billboards and cones use vertex tint and additive
         // blending. Treating their BC3 masks as solid hides the fighters.
         const beam = stride === 32 && formatId === 20 && size <= 36 &&
@@ -316,7 +325,8 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
         if (!valid || (weighted && view.getUint32(palette + 960, true) !== view.getUint32(record + 52, true))) continue
         for (let j = 0; j < 28; j++) words[matrix / 4 + j] = view.getUint32(constants + j * 4, true)
         if (weighted) floats.set([1,0,0,0,0,1,0,0,0,0,1,0],matrix/4+16)
-        batches.push({ stream, armor, beam, group: fallback ? white.group : material(view, record, true), indexCount, vb, matrix, ib, baseVertex: -first })
+        batches.push({ armor, beam, group: fallback ? white.group : material(view, record, true), indexCount, vb, matrix, ib, baseVertex: -first })
+        if (armor) armorPasses.push(batches.at(-1))
         cursor = end
         meshes++
         continue
@@ -370,7 +380,8 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
     for (const batch of batches) {
       // A material pass may precede the color pass, sampling a stale
       // texture on the same robot stream. It must not write camera depth.
-      if (!batch.armor && armorStreams.has(batch.stream)) continue
+      if (!batch.armor && !batch.beam && batch.indexCount >= 128 &&
+          armorPasses.some(pass => sameArmorPass(batch, pass, shorts, words))) continue
       const nextPipeline = batch.beam ? beamPipeline : batch.indexCount ? meshPipeline : pipeline
       if (activePipeline !== nextPipeline) {
         pass.setPipeline(nextPipeline)
