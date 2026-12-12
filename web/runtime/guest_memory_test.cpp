@@ -1,10 +1,28 @@
 #include "guest_memory.h"
 #include "strip_range.h"
+#include "skinned_strip.h"
 
 #include <cassert>
 #include <cstdio>
 
 int main() {
+    realsteel::web::BonePalette bones{};
+    for (unsigned base : {0u, 12u}) {
+        for (unsigned axis : {0u, 5u, 10u}) bones[base + axis] = 0x3f800000;
+    }
+    bones[15] = std::bit_cast<uint32_t>(4.0f);
+    std::array<uint8_t, 44> src{};
+    src[0] = 0x40; // x = 2
+    src[16] = 0x3f; // weight 0.5
+    src[20] = 0x3f;
+    src[28] = src[29] = 255;
+    src[30] = 1;
+    src[40] = 0x3a;
+    std::array<uint8_t, 32> dst{};
+    assert(realsteel::web::SkinStrip(src, dst, bones));
+    assert(dst[0] == 0x40 && dst[1] == 0x80 && dst[28] == 0x3a); // x = 4
+    src[30] = 20;
+    assert(!realsteel::web::SkinStrip(src, dst, bones));
     unsigned first, count;
     std::array<uint8_t, 8> strip{1, 0, 0xff, 0xff, 0, 255, 1, 1};
     assert(!realsteel::web::RebaseStrip(strip, 257, first, count));

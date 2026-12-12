@@ -1,5 +1,7 @@
 #include "realsteel_init.h"
 #include "strip_range.h"
+#include "skinned_strip.h"
+#include <memory>
 #include "rexglue_memory.h"
 #include <emscripten/emscripten.h>
 #include <xxhash.h>
@@ -17,6 +19,7 @@ struct Draw {
     std::array<uint32_t, 8> constants;
     unsigned indices = 0, indexCount = 0;
     std::array<uint32_t, 28> matrix{};
+    std::unique_ptr<BonePalette> bones{};
 };
 struct Texture {
     std::array<uint32_t, 6> fetch;
@@ -86,7 +89,7 @@ void PublishGuestFrame() {
     building.textures.clear();
     building.texture_bytes = 0;
     unsigned meshBytes = 0;
-    std::vector<uint8_t> strip;
+    std::vector<uint8_t> strip, weighted;
     for (const auto& draw : draws) {
         const auto start = building.words.size();
         unsigned first = 0, count = draw.count;
@@ -95,14 +98,15 @@ void PublishGuestFrame() {
             if (!memory->ReadBytes(draw.indices, strip) ||
                 !realsteel::web::RebaseStrip(strip, draw.count, first, count)) continue;
         }
-        const unsigned bytes = count * draw.stride;
+        const unsigned outputStride = draw.bones ? 32 : draw.stride;
+        const unsigned bytes = count * outputStride;
         // Header, raw vertices, optional count + 7 float4 rows + BE16 indices.
         const unsigned extra = draw.indices ? 1 + draw.matrix.size() + (draw.indexCount + 1) / 2 : 0;
         if (draw.indices && meshBytes + bytes + extra * 4 > 8 * 1024 * 1024) continue;
         if (start + 20 + extra + bytes / 4 > 3 * 1024 * 1024) break;
         auto& words = building.words;
         words.push_back(count);
-        words.push_back(draw.stride);
+        words.push_back(outputStride);
         const unsigned id = draw.stride != 12 ? snapshotTexture(draw) : 0;
         if (draw.stride == 20 && !id) {
             words.resize(start);
@@ -117,7 +121,15 @@ void PublishGuestFrame() {
         words.insert(words.end(), draw.constants.begin(), draw.constants.end());
         words.resize(start + 20 + bytes / 4);
         auto* dest = reinterpret_cast<uint8_t*>(words.data() + start + 20);
-        if (!memory->ReadBytes(draw.address + first * draw.stride, {dest, bytes})) {
+        const auto address = draw.address + first * draw.stride;
+        if (draw.bones) {
+            weighted.resize(count * 44);
+            if (!memory->ReadBytes(address, weighted) ||
+                !realsteel::web::SkinStrip(weighted, {dest, bytes}, *draw.bones)) {
+                words.resize(start);
+                continue;
+            }
+        } else if (!memory->ReadBytes(address, {dest, bytes})) {
             words.resize(start);
             continue;
         }
@@ -150,7 +162,7 @@ extern "C" REX_FUNC(sub_82256C10) {
         if (!guest.Load(device + 1920 + 4 * i, draw.constants[i])) return;
     std::lock_guard lock(frame_mutex);
     memory = &guest;
-    if (draws.size() < 2048) draws.push_back(draw);
+    if (draws.size() < 2048) draws.push_back(std::move(draw));
 }
 
 // Reading owns this storage until the browser requests another frame.
@@ -185,7 +197,7 @@ extern "C" REX_FUNC(sub_822570D0) {
     const auto [owner, vb, offset, stride] = stream;
     if (!device || owner != device || !vb || primitive != 6 || vertex ||
         count < 3 || count > 65535 || first > 65535 ||
-        (stride != 32 && stride != 28)) return;
+        (stride != 32 && stride != 28 && stride != 44)) return;
     auto& guest = realsteel::web::CodegenMemory(base);
     uint32_t indexBytes, ib, flags, indices, vertices, size;
     if (!guest.Load(device + 12812, ib) || !ib || !guest.Load(ib, flags) ||
@@ -209,7 +221,15 @@ extern "C" REX_FUNC(sub_822570D0) {
         const unsigned word = i < 16 ? 54 * 4 + i : 74 * 4 + (i - 16);
         if (!guest.Load(device + 1920 + 4 * word, draw.matrix[i])) return;
     }
+    if (stride == 44) {
+        draw.bones = std::make_unique<realsteel::web::BonePalette>();
+        for (unsigned i = 0; i < draw.bones->size(); ++i)
+            if (!guest.Load(device + 1920 + 4 * (74 * 4 + i), (*draw.bones)[i])) return;
+        // SkinStrip already transforms the positions to world space.
+        for (unsigned i = 0; i < 12; ++i)
+            draw.matrix[16 + i] = (i % 5 == 0) ? 0x3f800000u : 0u;
+    }
     std::lock_guard lock(frame_mutex);
     memory = &guest;
-    if (draws.size() < 2048) draws.push_back(draw);
+    if (draws.size() < 2048) draws.push_back(std::move(draw));
 }
