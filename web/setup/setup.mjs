@@ -89,7 +89,7 @@ document.querySelector('#clear-extras').onclick = () => {
 let verifiedRuntime
 function configurePlayer() {
   document.querySelector('#screen-title').textContent = 'Керування'
-  screen.querySelector('span').textContent = 'Wasm32 · v29'
+  screen.querySelector('span').textContent = 'Wasm32 · v30'
   screen.querySelector('.stage').classList.add('live')
   canvas.setAttribute('aria-label', 'Кадр гри')
   if (!screen.classList.contains('expanded')) openScreen.textContent = 'На весь екран'
@@ -136,7 +136,7 @@ async function startGuest(files) {
   crowd.disabled = true
   const runtime = verifiedRuntime ? await openRuntime(verifiedRuntime, crowd.checked) : null
   verifiedRuntime = undefined
-  if (runtime?.optimized) screen.querySelector('span').textContent = 'Wasm32 · v29 · O3'
+  if (runtime?.optimized) screen.querySelector('span').textContent = 'Wasm32 · v30 · O3'
   if (runtime) window.addEventListener('pagehide', event => {
     if (!event.persisted) runtime.release()
   })
@@ -179,6 +179,9 @@ async function startGuest(files) {
     onExit: status => stop('Гостьовий потік завершено з кодом ' + status),
   })
   if (!stopped) {
+    module._rs_set_crowd?.(crowd.checked ? 1 : 0)
+    const swapCounter = module._rs_swap_counter?.() ?? runtime?.swapCounter
+    if (runtime?.lto) screen.querySelector('span').textContent = 'Wasm32 · v30 · LTO'
     const second = module._rs_update_pad2
     const opponent = second ? createOpponent(second) : null
     detach = attachController({ _rs_update_pad: module._rs_update_pad, onDevice }, screen)
@@ -189,7 +192,7 @@ async function startGuest(files) {
     try {
       screenStatus.textContent = 'Очікування викликів малювання…'
       let frameListener
-      closeRenderer = await attachLiveRenderer(module, canvas, screenStatus, () => frameListener?.(), runtime?.loader, Number(resolution.value), lights, opponent, runtime?.swapCounter)
+      closeRenderer = await attachLiveRenderer(module, canvas, screenStatus, () => frameListener?.(), runtime?.loader, Number(resolution.value), lights, opponent, swapCounter)
       if (stopped) closeRenderer()
       else {
         openScreen.disabled = false

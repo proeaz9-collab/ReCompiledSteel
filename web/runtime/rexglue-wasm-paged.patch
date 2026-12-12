@@ -454,6 +454,15 @@ diff --git a/src/system/xthread.cpp b/src/system/xthread.cpp
 
    // Pass arguments in r3, r4, ... per PPC calling convention
    if (args.size() > 0)
+@@ -899,6 +899,8 @@
+       thread_->set_affinity_mask(uint64_t(1) << cpu_index);
+     }
+   } else {
++#if !defined(__EMSCRIPTEN__)
+     REXSYS_WARN("Too few processor cores - scheduling will be wonky");
++#endif
+   }
+ }
 diff --git a/include/rex/ppc/function.h b/include/rex/ppc/function.h
 index 611a52f..67d9965 100644
 --- a/include/rex/ppc/function.h

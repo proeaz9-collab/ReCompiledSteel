@@ -111,11 +111,25 @@ bool GuestMemory::UnmapContiguous(uint32_t address, uint64_t size) {
 }
 
 std::optional<uint32_t> GuestMemory::GuestAddress(const void* pointer) const {
+    // Cache bounds only. Never dereference a pointer after an unmap.
+    struct Bounds {
+        const GuestMemory* owner;
+        uint64_t generation;
+        std::uintptr_t start;
+        uint64_t size;
+        uint32_t base;
+    };
+    static thread_local Bounds last{};
     const auto address = reinterpret_cast<std::uintptr_t>(pointer);
+    if (last.owner == this && address >= last.start && address - last.start < last.size &&
+        last.generation == generation_.load(std::memory_order_acquire))
+        return last.base + static_cast<uint32_t>(address - last.start);
     std::shared_lock lock(mutex_);
     for (const auto& [first_page, block] : blocks_) {
         const auto start = reinterpret_cast<std::uintptr_t>(block.bytes.get());
         if (address >= start && address - start < uint64_t{block.page_count} * kPageSize) {
+            last = {this, generation_.load(std::memory_order_acquire), start,
+                    uint64_t{block.page_count} * kPageSize, first_page << kPageBits};
             return (first_page << kPageBits) + static_cast<uint32_t>(address - start);
         }
     }
@@ -133,8 +147,21 @@ bool GuestMemory::IsMapped(uint32_t address, std::size_t size) const {
     return true;
 }
 
+bool GuestMemory::MatchesBytes(uint32_t address, std::span<const uint8_t> expected) const {
+    if (expected.empty() || expected.size() > UINT32_MAX) return false;
+    std::shared_lock lock(mutex_);
+    const auto* bytes = Contiguous(address, static_cast<unsigned>(expected.size()));
+    return bytes && std::memcmp(bytes, expected.data(), expected.size()) == 0;
+}
+
 bool GuestMemory::ReadBytes(uint32_t address, std::span<uint8_t> output) const {
     std::shared_lock lock(mutex_);
+    if (!output.empty() && output.size() <= UINT32_MAX) {
+        if (const auto* bytes = Contiguous(address, static_cast<unsigned>(output.size()))) {
+            std::memcpy(output.data(), bytes, output.size());
+            return true;
+        }
+    }
     if (!IsMapped(address, output.size())) return false;
     while (!output.empty()) {
         const auto count = static_cast<unsigned>(std::min<std::size_t>(output.size(), PageRemaining(address)));

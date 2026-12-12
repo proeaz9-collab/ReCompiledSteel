@@ -6,26 +6,34 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <bit>
+#include <memory>
 #include <mutex>
 #include <vector>
 
 namespace {
 using namespace realsteel::web;
+using Palette = std::array<uint32_t, 241>;
+std::atomic<bool> crowd{true};
 struct Draw {
     uint32_t address, count, stride;
     std::array<uint32_t, 6> fetch;
     std::array<uint32_t, 8> constants;
     unsigned indices = 0, indexCount = 0;
     std::array<uint32_t, 28> matrix{};
+    std::unique_ptr<Palette> bones;
 };
 struct Texture {
     std::array<uint32_t, 6> fetch;
     uint64_t hash;
-    std::vector<uint8_t> data;
+    std::shared_ptr<uint8_t[]> data;
+    unsigned size;
 };
 struct Frame {
     std::vector<uint32_t> words;
     std::vector<Texture> textures;
+    std::vector<std::unique_ptr<Palette>> palettes;
     unsigned count = 0;
     unsigned texture_bytes = 0;
 };
@@ -61,9 +69,21 @@ unsigned snapshotTexture(const Draw& draw) {
     // Leave 16 MiB for HUD textures when a scene has many materials.
     const unsigned limit = (draw.indices ? 32 : 48) * 1024 * 1024;
     if (bytes + building.texture_bytes > limit || bytes > 0x20000000 - phys) return 0;
-    Texture texture{f, 0, std::vector<uint8_t>(bytes)};
-    if (!memory->ReadBytes(0xA0000000u | phys, texture.data)) return 0;
-    texture.hash = XXH64(texture.data.data(), bytes, XXH64(f.data(), 24, 0));
+    const uint32_t address = 0xA0000000u | phys;
+    // reading stays immutable under frame_mutex. Check every byte so reuse
+    // also works for HUD atlases rewritten at the same guest address.
+    for (const auto& previous : reading.textures) {
+        if (previous.fetch != f || previous.size != bytes) continue;
+        if (memory->MatchesBytes(address, {previous.data.get(), bytes})) {
+            textures.push_back(previous);
+            building.texture_bytes += bytes;
+            return textures.size();
+        }
+        break;
+    }
+    Texture texture{f, 0, std::make_shared_for_overwrite<uint8_t[]>(bytes), bytes};
+    if (!memory->ReadBytes(address, {texture.data.get(), bytes})) return 0;
+    texture.hash = XXH64(texture.data.get(), bytes, XXH64(f.data(), 24, 0));
     building.texture_bytes += bytes;
     textures.push_back(std::move(texture));
     return textures.size();
@@ -73,7 +93,12 @@ unsigned snapshotTexture(const Draw& draw) {
 // final contents on the guest's present thread before it can be reused.
 }  // namespace
 
+extern "C" EMSCRIPTEN_KEEPALIVE void rs_set_crowd(int enabled) {
+    crowd.store(enabled != 0, std::memory_order_relaxed);
+}
+
 void PublishGuestFrame() {
+    const double started = emscripten_get_now();
     std::lock_guard lock(frame_mutex);
     // When the browser is busy presenting a previous frame, avoid making
     // another large copy of the same textures on every guest swap.
@@ -84,10 +109,11 @@ void PublishGuestFrame() {
     building.words.clear();
     building.count = 0;
     building.textures.clear();
+    building.palettes.clear();
     building.texture_bytes = 0;
     unsigned meshBytes = 0;
     std::vector<uint8_t> strip;
-    for (const auto& draw : draws) {
+    for (auto& draw : draws) {
         const auto start = building.words.size();
         unsigned first = 0, count = draw.count;
         if (draw.indices) {
@@ -98,8 +124,8 @@ void PublishGuestFrame() {
         const unsigned bytes = count * draw.stride;
         // Header, raw vertices, optional count + 7 float4 rows + BE16 indices.
         const unsigned extra = draw.indices ? 1 + draw.matrix.size() + (draw.indexCount + 1) / 2 : 0;
-        if (draw.indices && meshBytes + bytes + extra * 4 > 8 * 1024 * 1024) continue;
-        if (start + 20 + extra + bytes / 4 > 3 * 1024 * 1024) break;
+        if (draw.indices && meshBytes + bytes + extra * 4 > 16 * 1024 * 1024) continue;
+        if (start + 20 + extra + bytes / 4 > 5 * 1024 * 1024) break;
         auto& words = building.words;
         words.push_back(count);
         words.push_back(draw.stride);
@@ -109,8 +135,8 @@ void PublishGuestFrame() {
             continue;
         }
         const auto* texture = id ? &building.textures[id - 1] : nullptr;
-        words.push_back(texture ? reinterpret_cast<uintptr_t>(texture->data.data()) : 0);
-        words.push_back(texture ? texture->data.size() : 0);
+        words.push_back(texture ? reinterpret_cast<uintptr_t>(texture->data.get()) : 0);
+        words.push_back(texture ? texture->size : 0);
         words.push_back(texture ? uint32_t(texture->hash) : 0);
         words.push_back(texture ? uint32_t(texture->hash >> 32) : 0);
         words.insert(words.end(), draw.fetch.begin(), draw.fetch.end());
@@ -122,6 +148,12 @@ void PublishGuestFrame() {
             continue;
         }
         if (draw.indices) {
+            // Keep the palette alive until the browser releases this frame.
+            if (draw.bones) {
+                words[start + 12] = reinterpret_cast<uintptr_t>(draw.bones.get());
+                words[start + 13] = (*draw.bones)[240];
+                building.palettes.push_back(std::move(draw.bones));
+            }
             words.push_back(draw.indexCount);
             words.insert(words.end(), draw.matrix.begin(), draw.matrix.end());
             const auto indexStart = words.size();
@@ -133,6 +165,8 @@ void PublishGuestFrame() {
         ++building.count;
     }
     draws.clear();
+    if (building.count)
+        building.words[15] = std::bit_cast<uint32_t>(float(emscripten_get_now() - started));
     std::swap(building, latest);
 }
 
@@ -150,7 +184,7 @@ extern "C" REX_FUNC(sub_82256C10) {
         if (!guest.Load(device + 1920 + 4 * i, draw.constants[i])) return;
     std::lock_guard lock(frame_mutex);
     memory = &guest;
-    if (draws.size() < 2048) draws.push_back(draw);
+    if (draws.size() < 2048) draws.push_back(std::move(draw));
 }
 
 // Reading owns this storage until the browser requests another frame.
@@ -185,7 +219,7 @@ extern "C" REX_FUNC(sub_822570D0) {
     const auto [owner, vb, offset, stride] = stream;
     if (!device || owner != device || !vb || primitive != 6 || vertex ||
         count < 3 || count > 65535 || first > 65535 ||
-        (stride != 32 && stride != 28)) return;
+        (stride != 32 && stride != 44 && !(stride == 28 && crowd.load(std::memory_order_relaxed)))) return;
     auto& guest = realsteel::web::CodegenMemory(base);
     uint32_t indexBytes, ib, flags, indices, vertices, size;
     if (!guest.Load(device + 12812, ib) || !ib || !guest.Load(ib, flags) ||
@@ -209,7 +243,17 @@ extern "C" REX_FUNC(sub_822570D0) {
         const unsigned word = i < 16 ? 54 * 4 + i : 74 * 4 + (i - 16);
         if (!guest.Load(device + 1920 + 4 * word, draw.matrix[i])) return;
     }
+    // Both rigid and skinned armor sample the 2048 x 1024 atlas. c74
+    // starts the 20 bone transforms used by the WebGPU vertex shader.
+    if (stride != 28 && (draw.fetch[1] & 63) == 20 &&
+        (draw.fetch[2] & 0x3ffffff) == (2047 | (1023 << 13))) {
+        draw.bones = std::make_unique<Palette>();
+        for (unsigned i = 0; i < 240; ++i)
+            if (!guest.Load(device + 1920 + 74 * 16 + 4 * i, (*draw.bones)[i])) return;
+        static thread_local uint32_t sequence = 0;
+        (*draw.bones)[240] = ++sequence;
+    }
     std::lock_guard lock(frame_mutex);
     memory = &guest;
-    if (draws.size() < 2048) draws.push_back(draw);
+    if (draws.size() < 2048) draws.push_back(std::move(draw));
 }

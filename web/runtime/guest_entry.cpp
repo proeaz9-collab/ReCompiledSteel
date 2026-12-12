@@ -13,6 +13,7 @@
 #include <rex/input/input_driver.h>
 #include <rex/input/input_system.h>
 #include <emscripten/emscripten.h>
+#include <emscripten/threading.h>
 #include <mutex>
 #include <deque>
 
@@ -125,11 +126,15 @@ std::unique_ptr<InputSystem> BrowserInput(bool) {
 }
 }  // namespace rex::input
 
+namespace { std::atomic<unsigned> swaps{0}; }
+extern "C" EMSCRIPTEN_KEEPALIVE uintptr_t rs_swap_counter() {
+    return reinterpret_cast<uintptr_t>(&swaps);
+}
 void PublishGuestFrame();
 void RealSteelSwapHook() {
     PublishGuestFrame();
-    static std::atomic<unsigned> swaps{0};
     const auto count = ++swaps;
+    emscripten_futex_wake(&swaps, 1);
     if (count == 1 || count % 120 == 0) {
         std::printf("Guest VdSwap %u\n", count);
     }

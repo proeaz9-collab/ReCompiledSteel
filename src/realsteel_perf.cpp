@@ -28,7 +28,11 @@
 #include <rex/cvar.h>
 #include <rex/logging.h>
 
+#if defined(REXGLUE_WASM_PAGED_MEMORY)
+#include "realsteel_init.h"
+#else
 #include "generated/default_final/realsteel_init.h"
+#endif
 
 #ifdef _WIN32
 #ifndef NOMINMAX

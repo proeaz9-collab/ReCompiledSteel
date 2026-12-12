@@ -34,10 +34,13 @@ public:
     // Copy raw bytes across guest pages without changing byte order.
     // Host buffers must not overlap guest memory. An invalid guest range
     // leaves the destination untouched.
+    bool MatchesBytes(uint32_t address, std::span<const uint8_t> expected) const;
     bool ReadBytes(uint32_t address, std::span<uint8_t> output) const;
     bool WriteBytes(uint32_t address, std::span<const uint8_t> input);
 
     uint8_t* MappedPointer(uint32_t address, unsigned size) {
+        // Aligned vector and atomic accesses usually fit in a single page.
+        if (size && size <= PageRemaining(address)) return CachedBytes(address, size);
         std::shared_lock lock(mutex_);
         return Contiguous(address, size);
     }
@@ -115,7 +118,7 @@ private:
     };
     uint8_t* CachedBytes(uint32_t address, unsigned size) const {
         if (size > PageRemaining(address)) return nullptr;
-        static thread_local std::array<CachedPage, 16> pages{};
+        static thread_local std::array<CachedPage, 512> pages{};
         const auto number = address >> kPageBits;
         auto& page = pages[number % pages.size()];
         if (page.owner != this || page.number != number ||

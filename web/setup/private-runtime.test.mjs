@@ -153,14 +153,18 @@ test('finite worker sleeps keep sub-millisecond precision and the 1 ms cap', asy
     assert.equal(instance.exports.n(now + delta, now), delta > 1000000n ? 1000000n : delta)
 })
 
-test('pre-optimized archive selects the correct Wasm for each crowd setting', {
-  skip: !process.env.STEEL_O3_ZIP && 'Requires a private SteelArena-2P-O3.zip',
-}, async () => {
+async function privateLoader() {
   const text = await readFile(new URL('./private-runtime.mjs', import.meta.url), 'utf8')
   const source = text.replace("'./zip.mjs'", JSON.stringify(import.meta.resolve('@zip.js/zip.js')))
   const module = Buffer.from('const swapCounter2P = 671484\n' + source +
     '\nexport {verifyRuntime, openRuntime}')
-  const { verifyRuntime, openRuntime } = await import('data:text/javascript;base64,' + module.toString('base64'))
+  return import('data:text/javascript;base64,' + module.toString('base64'))
+}
+
+test('pre-optimized archive selects the correct Wasm for each crowd setting', {
+  skip: !process.env.STEEL_O3_ZIP && 'Requires a private SteelArena-2P-O3.zip',
+}, async () => {
+  const { verifyRuntime, openRuntime } = await privateLoader()
   const bytes = await readFile(process.env.STEEL_O3_ZIP)
   const verified = await verifyRuntime(new Blob([bytes]))
   assert.equal(verified.optimized, true)
@@ -172,6 +176,33 @@ test('pre-optimized archive selects the correct Wasm for each crowd setting', {
       assert.equal(runtime.swapCounter, 671484)
       const wasm = await (await fetch(runtime.options.locateFile())).arrayBuffer()
       assert.equal(wasm.byteLength, size)
+      assert.equal(WebAssembly.validate(wasm), true)
+    } finally {
+      runtime.release()
+    }
+  }
+})
+
+test('LTO uses source hooks and the same binary for both crowd settings', {
+  skip: !process.env.STEEL_LTO_ZIP && 'Requires a private SteelArena-2P-LTO.zip',
+}, async () => {
+  const { verifyRuntime, openRuntime } = await privateLoader()
+  const bytes = await readFile(process.env.STEEL_LTO_ZIP)
+  const verified = await verifyRuntime(new Blob([bytes]))
+  assert.equal(verified.lto, true)
+  bytes[0] ^= 1
+  await assert.rejects(verifyRuntime(new Blob([bytes])))
+  let first
+  for (const crowd of [true, false]) {
+    const runtime = await openRuntime(verified, crowd)
+    try {
+      assert.equal(runtime.swapCounter, null)
+      const wasm = await (await fetch(runtime.options.locateFile())).arrayBuffer()
+      if (first) assert.deepEqual(new Uint8Array(wasm), first)
+      else first = new Uint8Array(wasm)
+      const glue = await (await fetch(runtime.guest)).text()
+      for (const name of ['_rs_swap_counter', '_rs_set_crowd', '_rs_update_pad2'])
+        assert.ok(glue.includes(name), name)
       assert.equal(WebAssembly.validate(wasm), true)
     } finally {
       runtime.release()
