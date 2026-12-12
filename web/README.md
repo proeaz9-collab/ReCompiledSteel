@@ -312,7 +312,7 @@ replay still requires automatic vertex layouts and render target mapping.
 
 The launcher prepares packages after file selection.
 Press **Play** to start the guest. Changing a file discards the prepared data.
-Pages also requires the original private ReCompiled-Steel-Play-Lobby.zip for Play.
+Pages also requires the original private ReCompiled-Steel-2P.zip (or the previous single-controller ReCompiled-Steel-Play-Lobby.zip) for Play.
 The loader pins its SHA-256 before extracting any modules, keeps the archive in memory
 and launches the workers from local blob URLs. Never upload this ZIP to Pages.
 Select the diagnostic checkbox to test packages and WebGPU without a guest archive.
@@ -326,3 +326,16 @@ list of exact additional launcher origins, e.g. `http://127.0.0.1:8080,https://p
 Enter the lobby's HTTPS origin in the launcher. Invites point to the standalone
 lobby. Both players can mark themselves ready. Leaving resets readiness.
 No packages or gameplay inputs are transmitted through the lobby.
+
+### Two local players
+
+Choose Match Modes → Multiplayer, then press P2 Start on the robot screen.
+The 2P module creates two independent input slots. Use the two touch panels,
+two standard gamepads, or a shared keyboard.
+
+| Player | Directions | Start / Back | A B X Y | LB RB | LT RT |
+| --- | --- | --- | --- | --- | --- |
+| P1 | Arrows | Enter / Esc | Z X A S | Q E | W R |
+| P2 | I J K L | P / Backspace | V B N M | U O | Y H |
+
+This mode runs in one browser. It does not use the lobby transport.

@@ -6,6 +6,7 @@
 #include <rex/runtime.h>
 #include <rex/system/xthread.h>
 #include <atomic>
+#include <array>
 #include <cstdio>
 
 #include <rex/input/device_assignment.h>
@@ -18,9 +19,13 @@
 namespace rex::input {
 namespace {
 constexpr auto pad = static_cast<DeviceId>(1);
+constexpr auto pad2 = static_cast<DeviceId>(2);
 std::mutex state_mutex;
-X_INPUT_STATE state{};
-std::deque<X_INPUT_KEYSTROKE> strokes;
+struct Controller {
+    X_INPUT_STATE state{};
+    std::deque<X_INPUT_KEYSTROKE> strokes;
+};
+std::array<Controller, 2> controllers;
 std::atomic<unsigned> polls{0};
 
 class BrowserPad final : public InputDriver {
@@ -33,18 +38,21 @@ class BrowserPad final : public InputDriver {
         info.id = pad;
         info.name = "Browser controller";
         out.push_back(info);
+        info.id = pad2;
+        info.name = "Browser controller 2";
+        out.push_back(info);
     }
 
     X_RESULT GetDeviceState(DeviceId id, X_INPUT_STATE* output) override {
-        if (id != pad) return X_ERROR_DEVICE_NOT_CONNECTED;
+        if (id != pad && id != pad2) return X_ERROR_DEVICE_NOT_CONNECTED;
         std::lock_guard lock(state_mutex);
-        if (output) *output = state;
+        if (output) *output = controllers[id == pad2].state;
         ++polls;
         return X_ERROR_SUCCESS;
     }
 
     X_RESULT GetDeviceCapabilities(DeviceId id, uint32_t, X_INPUT_CAPABILITIES* output) override {
-        if (id != pad) return X_ERROR_DEVICE_NOT_CONNECTED;
+        if (id != pad && id != pad2) return X_ERROR_DEVICE_NOT_CONNECTED;
         if (output) {
             *output = {};
             output->type = XINPUT_DEVTYPE_GAMEPAD;
@@ -59,8 +67,9 @@ class BrowserPad final : public InputDriver {
 
     X_RESULT SetDeviceVibration(DeviceId, X_INPUT_VIBRATION*) override { return X_ERROR_SUCCESS; }
     X_RESULT GetDeviceKeystroke(DeviceId id, uint32_t, X_INPUT_KEYSTROKE* output) override {
-        if (id != pad) return X_ERROR_DEVICE_NOT_CONNECTED;
+        if (id != pad && id != pad2) return X_ERROR_DEVICE_NOT_CONNECTED;
         std::lock_guard lock(state_mutex);
+        auto& strokes = controllers[id == pad2].strokes;
         if (strokes.empty()) return X_ERROR_EMPTY;
         if (!output) return X_ERROR_INVALID_PARAMETER;
         *output = strokes.front();
@@ -72,8 +81,8 @@ class BrowserPad final : public InputDriver {
 
 extern "C" EMSCRIPTEN_KEEPALIVE unsigned rs_pad_polls() { return polls.load(); }
 
-extern "C" EMSCRIPTEN_KEEPALIVE void rs_update_pad(int buttons, int lt, int rt,
-                                                    int lx, int ly, int rx, int ry) {
+void UpdateController(unsigned index, int buttons, int lt, int rt, int lx, int ly, int rx, int ry) {
+    auto& [state, strokes] = controllers[index];
     std::lock_guard lock(state_mutex);
     state.packet_number = static_cast<uint32_t>(state.packet_number) + 1;
     // The menus read XInput keystrokes, including taps between state polls.
@@ -96,6 +105,16 @@ extern "C" EMSCRIPTEN_KEEPALIVE void rs_update_pad(int buttons, int lt, int rt,
     state.gamepad.thumb_ly = ly;
     state.gamepad.thumb_rx = rx;
     state.gamepad.thumb_ry = ry;
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE void rs_update_pad(int buttons, int lt, int rt,
+                                                    int lx, int ly, int rx, int ry) {
+    UpdateController(0, buttons, lt, rt, lx, ly, rx, ry);
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE void rs_update_pad2(int buttons, int lt, int rt,
+                                                     int lx, int ly, int rx, int ry) {
+    UpdateController(1, buttons, lt, rt, lx, ly, rx, ry);
 }
 
 std::unique_ptr<InputSystem> BrowserInput(bool) {

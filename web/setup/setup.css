@@ -106,3 +106,5 @@ footer { padding:28px 0 }
 #mode { grid-column:1/-1; min-width:0 }
 #mode > label:first-child { display:flex; gap:8px; align-items:center; margin-bottom:14px }
 #diagnostic { accent-color:var(--accent); width:18px; height:18px }
+
+.controller button:nth-last-child(-n+2) { grid-column:span 2 }

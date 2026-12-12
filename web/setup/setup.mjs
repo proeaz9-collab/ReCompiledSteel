@@ -25,7 +25,7 @@ function configurePlayer() {
   canvas.setAttribute('aria-label', 'Кадр гри')
   openScreen.textContent = 'На весь екран'
   openScreen.hidden = false
-  screen.querySelector('p').textContent = 'Експериментальний рендеринг 3D. Стрілки, Enter, Esc, Z/X/A/S, Q/E або стандартний геймпад.'
+  screen.querySelector('p').textContent = 'Локальна гра вдвох · Match Modes → Multiplayer. Натисни Start другого гравця у збірці 2P.'
   button.textContent = 'Play'
 }
 

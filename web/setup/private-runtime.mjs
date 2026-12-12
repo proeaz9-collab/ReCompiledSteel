@@ -1,11 +1,12 @@
 // Only accept known private builds. Never evaluate JavaScript from a game
 // package, an arbitrary user archive, or a manifest supplied by the archive.
 const privateArchives = new Set([
+  'c16ff530c1daf0491b028a9bb75909befee5ed2321e0fc8d8bbc239e3e00c226',
   '6f26f9dc94e8c36aea50018e797f63107fe13226450b264522b7bc7d067be3c2',
 ])
 
 async function verifyRuntime(file) {
-  const invalid = new Error('Вибери оригінальний ReCompiled-Steel-Play-Lobby.zip без перепакування.')
+  const invalid = new Error('Вибери оригінальний ZIP 2P або Play-Lobby без перепакування.')
   if (!file || file.size > 16 * 1024 * 1024) throw invalid
   const bytes = await file.arrayBuffer()
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))
