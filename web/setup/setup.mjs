@@ -31,7 +31,7 @@ const padMode = document.querySelector('#pad-mode')
 const crowd = document.querySelector('#crowd')
 let connectedPad = ''
 try {
-  crowd.checked = localStorage.getItem('steel-crowd') === 'true'
+  crowd.checked = localStorage.getItem('steel-crowd') !== 'false'
   const mode = localStorage.getItem('steel-pad')
   if (['auto','off','p1'].includes(mode)) padMode.value = mode
 } catch {}

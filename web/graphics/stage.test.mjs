@@ -1,6 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {locateContacts, stageMaterial} from './live.mjs'
+import {outsideCamera, locateContacts, stageMaterial} from './live.mjs'
 
 test('only known spotlights and floor plates override the default BC3 material', () => {
   assert.equal(stageMaterial(3978339998964373524n), 3)
@@ -24,4 +24,21 @@ test('contacts follow the two low meshes and clear when switching to previews', 
   assert.deepEqual([...out],[-10,-12,4,1,11,-12,4,0.75])
   locateContacts([passes[4]],vertices,out)
   assert.deepEqual([...out],Array(8).fill(0))
+})
+
+test('cull only if all vertices lie beyond one plane after world transform', () => {
+  const v = new Float32Array(46)
+  for (const i of [18,23,28,33,34,39,44]) v[i] = 1
+  const outside = () => outsideCamera(v,0,18,18)
+  v[0] = -2
+  v[6] = 2
+  v[13] = 3
+  assert.equal(outside(), false)
+  v[37] = 4
+  assert.equal(outside(), true)
+  v[37] = 0
+  v[45] = -1
+  assert.equal(outside(), true)
+  v[45] = 0.5
+  assert.equal(outside(), false)
 })

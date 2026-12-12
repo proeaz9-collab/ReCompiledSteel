@@ -57,14 +57,15 @@
         <h2>Графіка</h2>
         <p>Вибери якість перед запуском. Вища роздільна здатність потребує потужнішої відеокарти.</p>
         <div class="presets" role="radiogroup" aria-label="Якість графіки">
-          <label><input type="radio" name="quality" value="0" checked><strong>Автоматично</strong><span>360p – 720p · за частотою кадрів</span></label>
+          <label><input type="radio" name="quality" value="0" checked><strong>Автоматично</strong><span>180p – 720p · за частотою кадрів</span></label>
+          <label><input type="radio" name="quality" value="180"><strong>Економна</strong><span>320 × 180 · для слабких пристроїв</span></label>
           <label><input type="radio" name="quality" value="360"><strong>Низька</strong><span>640 × 360</span></label>
           <label><input type="radio" name="quality" value="540"><strong>Середня</strong><span>960 × 540</span></label>
           <label><input type="radio" name="quality" value="720"><strong>Висока</strong><span>1280 × 720 · HD</span></label>
           <label><input type="radio" name="quality" value="1080"><strong>Ультра</strong><span>1920 × 1080 · Full HD</span></label>
         </div>
-        <label class="pad-option"><input type="checkbox" id="crowd"> Глядачі на трибунах</label>
-        <p>Для кращої швидкості залиш вимкненим. Зміна діє після запуску гри.</p>
+        <label class="pad-option"><input type="checkbox" id="crowd" checked> Глядачі на трибунах</label>
+        <p>Глядачів видно за замовчуванням. За потреби вимкни їх перед запуском.</p>
         <p id="quality-info"></p>
         <a class="action" href="#setup">До гри →</a>
       </section>
@@ -99,6 +100,6 @@
       </div>
     </div>
   </main>
-  <script type="module" src="./setup.mjs?v=17"></script>
+  <script type="module" src="./setup.mjs?v=18"></script>
 </body>
 </html>

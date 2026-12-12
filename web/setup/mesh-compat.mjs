@@ -79,8 +79,14 @@ async function meshRuntime(blob, crowd = true) {
   // Bound the larger snapshots to 16 MiB of meshes plus 4 MiB HUD.
   edit(0x251e4,5,c(16*1024*1024))
   edit(0x25215,5,c(5*1024*1024))
+  // The snapshot allocation is immediately filled by ReadBytes and is
+  // discarded on failure. Avoid clearing the entire texture first.
+  edit(0x254eb,9,Array(9).fill(1))
   edit(0x26eb5,2,leb(769 + growth))
   edit(0x26f42,8,branches)
   edit(0x27139,0,body)
+  // Skip only the repeated low-core warning in the 2P thread scheduler.
+  // Leave the scheduling logic and other diagnostics intact.
+  edit(0x1591631,2,[0x0c,0])
   return new Blob([...parts,src.subarray(from)],{type:'application/wasm'})
 }

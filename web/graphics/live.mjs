@@ -112,6 +112,15 @@ fn contact(p: vec3f, foot: vec4f) -> f32 {
                    surfaceColor * 1.32 + sheen, floorPlate);
   return vec4f(mix(lit * (1.0 - shadow), sky, 0.55*fog), 1.0);
 }
+// At low resolutions use interpolated world height for distant scenery.
+// Fighters and floor plates keep the original surface and contact shadows.
+@fragment fn scenery(v: Vertex) -> @location(0) vec4f {
+  let texel = textureSample(image, linearSampler, v.uv);
+  if (texel.a < 0.38) { discard; }
+  let falloff = clamp(1.1 + 0.008*v.world.y, 0.55, 1.0);
+  let light = select(vec3f(0.83,0.86,0.90)*falloff, vec3f(1.0), v.color.w < 0.01);
+  return vec4f(texel.rgb * light, 1.0);
+}
 @fragment fn beam(v: Vertex) -> @location(0) vec4f {
   let sampleColor = textureSample(image, linearSampler, v.uv);
   return vec4f(sampleColor.rgb * v.color.rgb, sampleColor.a * v.color.a * 0.28);
@@ -198,6 +207,29 @@ export function locateContacts(passes, vertices, out) {
   }
 }
 
+// Test the whole mesh against each clip plane. One common separating
+// plane is required: triangles with all three corners off screen may
+// still cover the viewport. Leave a margin for GPU float rounding.
+export function outsideCamera(v, begin, end, m) {
+  let common = 63
+  for (let j = begin; j < end; j += 6) {
+    const x = v[j], y = v[j+1], z = v[j+2]
+    const a = v[m+16]*x + v[m+17]*y + v[m+18]*z + v[m+19]
+    const b = v[m+20]*x + v[m+21]*y + v[m+22]*z + v[m+23]
+    const c = v[m+24]*x + v[m+25]*y + v[m+26]*z + v[m+27]
+    const w = v[m+12]*a + v[m+13]*b + v[m+14]*c + v[m+15]
+    const u = v[m]*a + v[m+1]*b + v[m+2]*c + v[m+3]
+    const t = v[m+4]*a + v[m+5]*b + v[m+6]*c + v[m+7]
+    const d = v[m+8]*a + v[m+9]*b + v[m+10]*c + v[m+11]
+    const slack = 0.01 + Math.abs(w)*0.001
+    const edge = w + slack
+    common &= (u < -edge) | ((u > edge)<<1) | ((t < -edge)<<2) |
+              ((t > edge)<<3) | ((d < -slack)<<4) | ((d > edge)<<5)
+    if (!common) return false
+  }
+  return common !== 0
+}
+
 export async function attachLiveRenderer(module, canvas, status, onFrame, loader = './load-texture.mjs', height = 720, lights = null, opponent = null) {
   const { createTextureDecoder } = await import(loader)
   const adapter = await navigator.gpu?.requestAdapter()
@@ -216,7 +248,7 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
   let nextHeight = auto ? (software || readback ? 360 : 720) : height
   let width, depthTexture, depth, target, staging
   function resize(h) {
-    if (![360, 540, 720, 1080].includes(h)) throw new RangeError('Invalid render height')
+    if (![180, 360, 540, 720, 1080].includes(h)) throw new RangeError('Invalid render height')
     height = h
     width = height * 16 / 9
     canvas.width = width
@@ -260,6 +292,10 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
     depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less-equal' },
   }
   const meshPipeline = await device.createRenderPipelineAsync(meshDescriptor)
+  const sceneryPipeline = await device.createRenderPipelineAsync({
+    ...meshDescriptor,
+    fragment: { module: program, entryPoint: 'scenery', targets: [{ format }] },
+  })
   const beamPipeline = await device.createRenderPipelineAsync({
     ...meshDescriptor,
     depthStencil: { ...meshDescriptor.depthStencil, depthWriteEnabled: false },
@@ -382,6 +418,7 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
   let presented = 0, lastCount = 0, lastTime = performance.now()
   const order = [0, 1, 2, 0, 2, 3]
   async function render(start) {
+    const started = performance.now()
     const count = module._rs_draw_count()
     const view = new DataView(module.HEAPU8.buffer)
     opponent?.begin()
@@ -477,7 +514,8 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
         if (!valid || (weighted && view.getUint32(palette + 960, true) !== view.getUint32(record + 52, true))) continue
         for (let j = 0; j < 28; j++) words[matrix / 4 + j] = view.getUint32(constants + j * 4, true)
         if (weighted) floats.set([1,0,0,0,0,1,0,0,0,0,1,0],matrix/4+16)
-        batches.push({ armor, beam, group: fallback ? white.group : material(view, record, true), indexCount, vb, matrix, ib, baseVertex: -first })
+        if (!armor && outsideCamera(floats, vb/4, matrix/4, matrix/4)) continue
+        batches.push({ armor, beam, scenery: !armor && !fallback && stageKind !== 4, group: fallback ? white.group : material(view, record, true), indexCount, vb, matrix, ib, baseVertex: -first })
         if (armor) armorPasses.push(batches.at(-1))
         cursor = end
         meshes++
@@ -540,7 +578,8 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
       // texture on the same robot stream. It must not write camera depth.
       if (!batch.armor && !batch.beam && batch.indexCount >= 128 &&
           armorPasses.some(pass => sameArmorPass(batch, pass, shorts, words))) continue
-      const nextPipeline = batch.beam ? beamPipeline : batch.indexCount ? meshPipeline : pipeline
+      const nextPipeline = batch.beam ? beamPipeline :
+        batch.scenery && height <= 360 ? sceneryPipeline : batch.indexCount ? meshPipeline : pipeline
       if (activePipeline !== nextPipeline) {
         pass.setPipeline(nextPipeline)
         activePipeline = nextPipeline
@@ -562,6 +601,7 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
     pass.end()
     if (readback) encoder.copyTextureToBuffer({ texture: target },
       { buffer: staging, bytesPerRow: width * 4 }, [width, height])
+    const cpuMs = Math.round(performance.now() - started)
     device.queue.submit([encoder.finish()])
     if (!readback) {
       // Do not let slow adapters accumulate stale frames and input latency.
@@ -576,6 +616,7 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
     }
     while (allocated > 64 * 1024 * 1024) {
       const [key, item] = textures.entries().next().value
+      if (item.frame === presented) break // retain the visible working set
       item.texture.destroy()
       item.mask?.destroy()
       allocated -= item.size
@@ -587,14 +628,16 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
     ++presented
     if (presented === 1 || now - lastTime >= 1000) {
       const rate = presented === 1 ? '…' : ((presented - lastCount) * 1000 / (now - lastTime)).toFixed(1)
-      status.textContent = `WebGPU · ${height}p · ${rate} FPS · кадр ${presented} · 3D ${meshes} · текстур ${textures.size}`
+      status.textContent = `WebGPU · ${height}p · ${rate} FPS · кадр ${presented} · 3D ${meshes} · текстур ${textures.size} · CPU ${cpuMs} мс · ${software ? 'програмний рендеринг' : 'GPU'}`
       if (auto && presented > 1) {
         const fps = Number(rate)
         const visible = !document.hidden && now - lastTime < 2500
-        const direction = visible ? (fps < 43 ? -1 : fps >= 57 ? 1 : 0) : 0
+        const down = height === 360 ? 18 : 43
+        const up = height === 180 ? 38 : 57
+        const direction = visible ? (fps < down ? -1 : fps >= up ? 1 : 0) : 0
         pressure = direction * pressure > 0 ? pressure + direction : direction
         if (pressure <= -2 || pressure >= 6) {
-          nextHeight = Math.min(720, Math.max(360, height + direction * 180))
+          nextHeight = Math.min(720, Math.max(180, height + direction * 180))
           pressure = 0
         }
       }

@@ -38,7 +38,7 @@ viewport fallback. До меню returns to the launcher without stopping play.
 In Керування, choose automatic, visible or hidden touch buttons. In auto
 mode a standard USB or Bluetooth controller hides touch controls. Press any
 gamepad button to let the browser detect it. Toggle with Сховати / Кнопки.
-Audience rendering is opt-in under Графіка to reduce frame cost.
+The audience is visible by default. Toggle it under Графіка before play.
 Use Графіка for quality, DLC та моди for add-ons, Онлайн for the lobby
 and Керування for controls. Switching tabs preserves selected files.
 Your browser remembers the graphics preset. Choose it before starting.
@@ -57,7 +57,8 @@ mods. Executables and desktop robot.txt/OBJ mod building are unsupported.
 Changes apply only to this session. Original files stay untouched.
 
 Performance
-Auto adjusts between 360p, 540p and 720p. Choose 360p for slower graphics,
+Auto ranges from 180p to 720p. Below 18 FPS at 360p it can drop to 180p.
+180p and 360p use lighter scenery shading. Choose 360p for clearer text,
 540p for a balance, 720p for HD, or Ультра for fixed 1080p. This affects
 render resolution, not the resolution of the source textures.
 Frames submitted to WebGPU
