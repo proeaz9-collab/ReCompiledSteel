@@ -2,6 +2,7 @@
 set -euo pipefail
 
 runtime="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+source "$runtime/guest-optimization.sh"
 src="$runtime/../../src"
 sdk="$(cd -- "${1:?Provide the patched wasm32 SDK checkout}" && pwd)"
 ffmpeg="$(cd -- "${2:?Provide the wasm32 FFmpeg directory}" && pwd)"
@@ -18,7 +19,7 @@ sdk_lib="$sdk/out/web-wasm32"
 web="$runtime/../setup"
 "$web/build.sh" "$output"
 cp -- "$web/serve.py" "$web/controller.mjs" "$output/"
-flags=(-std=c++23 -O1 -msimd128 -fexceptions -pthread -sMEMORY64=0
+flags=(-std=c++23 "${guest_optimization[@]}" -msimd128 -fexceptions -pthread -sMEMORY64=0
     -DREXGLUE_WASM_PAGED_MEMORY=1 -DREXGLUE_WEB_GUEST_MEMORY=1
     -I"$runtime" -I"$generated" -I"$src"
     -isystem "$sdk/thirdparty/xxHash" -isystem "$sdk/include" -isystem "$sdk/thirdparty/simde"

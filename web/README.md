@@ -127,6 +127,13 @@ web/runtime/build-guest.sh /path/to/sdk /path/to/ffmpeg-wasm32 /path/to/generate
 python3 /tmp/steel-local/serve.py
 ```
 
+The private build defaults to `STEEL_GUEST_PROFILE=release`. It compiles
+the generated C++ and the guest hooks with `-O3 -flto` and passes the same
+flags at link time. Prebuilt SDK and FFmpeg archives keep their own flags.
+For the original `-O1` build, set `STEEL_GUEST_PROFILE=diagnostic`. Use
+`JOBS=1` on machines with little memory. These settings apply only to
+source builds. They cannot change the compiler flags of an existing ZIP.
+
 Open http://127.0.0.1:8080 and select the base package and Title Update 3.
 The private Wasm module contains translated guest functions. Keep it outside
 the repository and Pages. The browser mounts the extracted files in memory,

@@ -2,6 +2,7 @@
 set -euo pipefail
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+source "$script_dir/guest-optimization.sh"
 sdk_dir="${1:?Provide a ReXGlue SDK Git checkout}"
 sdk_rev=509ed5bffcffefbdf77ad7132db8dbc2dd570b32
 output_dir="${2:-$script_dir/build}"
@@ -36,7 +37,7 @@ output.write_text(guest_memory + indirect_call)
 PY
 
 mkdir -p -- "$output_dir"
-"${EMXX:-em++}" -std=c++23 -Wall -Wextra -Werror -O2 -msimd128 -fexceptions -DREXGLUE_WASM_PAGED_MEMORY \
+"${EMXX:-em++}" -std=c++23 -Wall -Wextra -Werror "${guest_optimization[@]}" -msimd128 -fexceptions -DREXGLUE_WASM_PAGED_MEMORY \
     -isystem "$work_dir/include" -isystem "$simde_dir" -I "$work_dir" -I "$script_dir" \
     "$script_dir/guest_memory.cpp" "$work_dir/src/core/seh_web.cpp" "$script_dir/rexglue_memory_test.cpp" \
     -o "$output_dir/rexglue_memory_test.html"
