@@ -313,7 +313,7 @@ async function prepare() {
       if (version !== revision) return
       verifiedRuntime = verified
     }
-    worker = new Worker(new URL('./worker.mjs?v=10', import.meta.url), { type: 'module' })
+    worker = new Worker(new URL('./worker.mjs?v=11', import.meta.url), { type: 'module' })
     worker.onerror = () => fail('Не вдалося запустити розпаковувач.')
     worker.onmessage = async ({ data }) => {
       if (version !== revision) return
