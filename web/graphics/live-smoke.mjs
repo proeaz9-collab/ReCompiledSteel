@@ -9,8 +9,9 @@ export async function checkLiveFrame() {
   heap.set(texture.subarray(36), 4096)
   let at = 16
   // Green foreground geometry must occlude a white strip drawn afterwards.
-  // A third malformed draw must be skipped without losing the HUD.
-  for (const [stride, z, bad] of [[32, 0.2, false], [28, 0.8, false], [32, 0, true]]) {
+  // Two green strips share a draw with different transforms.
+  // A fourth malformed strip must be skipped without losing the HUD.
+  for (const [stride, z, bad, dx=0] of [[32, 0.2, false], [32, 0.2, false, 0.75], [28, 0.8, false], [32, 0, true]]) {
     const header = new Uint32Array(heap.buffer, at, 20)
     header.set([5, stride])
     if (z === 0.2) {
@@ -31,6 +32,7 @@ export async function checkLiveFrame() {
     view.setUint32(at, 3, true)
     const matrix = new Float32Array(heap.buffer, at + 4, 28)
     for (const i of [0, 5, 10, 15, 16, 21, 26]) matrix[i] = 1
+    matrix[19] = dx
     at += 116
     view.setUint16(at, 1)
     view.setUint16(at + 2, 2)
@@ -48,14 +50,14 @@ export async function checkLiveFrame() {
   const status = document.createElement('output')
   let pending = true
   const close = await attachLiveRenderer({
-    HEAPU8: heap, _rs_draw_count: () => 4,
+    HEAPU8: heap, _rs_draw_count: () => 5,
     _rs_take_frame() { if (pending) { pending = false; return 16 } return 0 },
   }, canvas, status)
   try {
     for (let i = 0; i < 200 && !status.textContent; i++) await new Promise(r => setTimeout(r, 25))
-    if (!status.textContent.includes('3D 2 ·')) throw new Error('Live strips failed. ' + status.textContent)
+    if (!status.textContent.includes('3D 3 → 2 ·')) throw new Error('Live strips failed. ' + status.textContent)
     const ctx = canvas.getContext('2d')
-    for (const [x, y, rgb] of [[640, 180, '0,255,0'], [640, 540, '0,0,0'], [50, 50, '0,255,0']]) {
+    for (const [x, y, rgb] of [[640, 180, '0,255,0'], [1120, 180, '0,255,0'], [640, 540, '0,0,0'], [50, 50, '0,255,0']]) {
       if (ctx.getImageData(x, y, 1, 1).data.slice(0, 3).join() !== rgb) throw new Error('Live pixel mismatch at ' + [x, y])
     }
   } finally {
