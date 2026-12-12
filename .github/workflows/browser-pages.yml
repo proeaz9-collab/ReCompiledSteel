@@ -48,7 +48,7 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs" --paginate |
             jq -es 'map(.jobs[]) | map(select(.conclusion == "success") | .name) as $passed |
               ($passed | index("guest-memory")) != null and
-              ($passed | index("ReXGlue SDK wasm64 compatibility")) != null' >/dev/null
+              ($passed | index("ReXGlue SDK wasm32 compatibility")) != null' >/dev/null
           echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v4
         with:
