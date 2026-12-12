@@ -129,8 +129,7 @@ async function meshRuntime(blob, crowd = true) {
     0x20,3,0x28,2,8,...c(12),0x74,0x24,33,
     ...generation,0x24,34,
   ]
-  // The six hot vector routines (820BD590, 820BD2E0, 820BD0C0,
-  // 821BC720, 82255D48, 8225D370) lock and enter JS for aligned 16-byte
+  // Vector routines lock and enter JS for aligned 16-byte
   // accesses. These never cross a 4096-byte page. Reuse the scalar
   // loader's TLS initialization, page validation and FillCache fallback.
   // Type 3 = (memory, address) -> pointer. Retain null on lookup failure.
@@ -142,31 +141,83 @@ async function meshRuntime(blob, crowd = true) {
     0x0b,0x20,5,0x0b,
   ]
   const helper = [...leb(vector.length),...vector]
-  // Original lock offset, end of address expression, end of unlock.
-  const sites = [
-    [0x13da06,31,156], [0x13ddf0,27,152], [0x13dec8,27,152], [0x13dfc8,27,152],
-    [0x13e104,27,152], [0x13e3a4,27,152], [0x13e4a2,30,155], [0x13e57a,30,155],
-    [0x13e6a6,30,155], [0x13e776,27,152], [0x13ea54,27,152], [0x13eb52,30,155],
-    [0x13ec2a,30,155], [0x13ed56,30,155], [0x13ee26,27,152], [0x13f104,27,152],
-    [0x13f202,30,155], [0x13f2da,30,155], [0x13f406,30,155], [0x13f4d6,27,152],
-    [0x13f78a,31,156], [0x13f863,30,155], [0x13f98f,30,155], [0x13fa5f,27,152],
-    [0x13fbf2,27,152], [0x1400d8,32,157], [0x502ef5,31,156], [0x5032c3,27,152],
-    [0x50339b,27,152], [0x50349b,27,152], [0x5035d7,27,152], [0x503877,27,152],
-    [0x503975,30,155], [0x503a4d,30,155], [0x503b79,30,155], [0x503c49,27,152],
-    [0x503f27,27,152], [0x504025,30,155], [0x5040fd,30,155], [0x504229,30,155],
-    [0x5042f9,27,152], [0x5045ad,31,156], [0x504686,30,155], [0x5047b2,30,155],
-    [0x504882,27,152], [0x50499c,27,152], [0x504e88,32,157], [0xd686f2,27,155],
-    [0xd68a41,27,153], [0x114a033,27,151], [0x114a122,27,151], [0x114a22f,32,156],
-    [0x114a332,27,151], [0x114a419,32,156], [0x114a51c,27,151], [0x114a603,32,156],
-    [0x114a706,27,151], [0x114a7f4,27,151], [0x114a8c7,30,154], [0x114a99d,30,154],
-    [0x114aa73,30,154], [0x114ab76,27,151], [0x114ac86,27,151], [0x114ad7e,27,151],
-    [0x11d2398,31,156], [0x11d273b,27,152], [0x11d2813,27,152], [0x11d2913,27,152],
-    [0x11d2a4f,27,152], [0x11d2cf3,27,152], [0x11d2df1,30,155], [0x11d2ec9,30,155],
-    [0x11d2ff5,30,155], [0x11d30c5,27,152], [0x11d338c,27,152], [0x11d348a,30,155],
-    [0x11d3562,30,155], [0x11d368e,30,155], [0x11d375e,27,152], [0x11d3bd1,32,157],
-    [0x13662f1,30,158], [0x13663f8,30,154], [0x13664e7,30,154], [0x13665bf,30,154],
-    [0x13666ae,30,154], [0x1366785,30,154], [0x136685c,30,154], [0x1366933,30,156],
+  // Split the eight hot scalar operations from the slow paths. A hit
+  // needs no stack frame, TLS initialization, shared lock or JS calls.
+  // [body, bytes, width, original endian conversion + access, signature]
+  const scalars = [
+    [0x269ea,552,4,0x26a9e,0x26ac9,4],
+    [0x27408,517,4,0x274bb,0x274e1,4],
+    [0x2760f,570,8,0x276c4,0x2771c,30],
+    [0x2784b,605,8,0x27902,0x2795f,4],
+    [0x27fcc,486,2,0x2807f,0x2808f,4],
+    [0x28c12,532,2,0x28cc7,0x28cdc,4],
+    [0x29c50,370,1,0x29cf4,0x29cfb,4],
+    [0x29dc4,494,1,0x29e68,0x29e72,4],
   ]
+  const types = [3]
+  let extra = helper.length
+  const scalarEdits = scalars.map(([offset,size,width,start,end,type],i) => {
+    const fast = [
+      2,5,127,2,126, // locals 3..7 i32, 8..9 i64
+      0x02,0x40,
+        0x20,1,...c(4095),0x71,0x21,4,
+        ...(width === 1 ? [] : [0x20,4,...c(4096-width),0x4b,0x0d,0]),
+        // Same TLS slot, owner and page checks as Load<uint32_t>.
+        ...src.subarray(0x26a3c,0x26a63),
+        0x20,7,0x29,3,0,...generation,0x52,0x0d,0,
+        ...src.subarray(0x26a86,0x26a90),
+        ...src.subarray(start,end),...c(1),0x0f,
+      0x0b,
+      0x20,0,0x20,1,0x20,2,0x10,...leb(30745+i),0x0b,
+    ]
+    types.push(type)
+    helper.push(...src.subarray(offset-2,offset+size))
+    const bytes = [...leb(fast.length),...fast]
+    extra += bytes.length
+    return [offset-2,size+2,bytes]
+  })
+  // The locked build repeats the same inlined MappedPointer sequence in
+  // thousands of vector routines. Match its lock, aligned address, 16-byte
+  // invoke, exception cleanup and final pointer test. Retain the original
+  // address arithmetic and the result local. Offsets refer to src only.
+  function matches(at, bytes) {
+    for (let i=0;i<bytes.length;i++) if (src[at+i] !== bytes[i]) return false
+    return true
+  }
+  const lock = [32,1,16,...leb(30315),35,12,34]
+  const args = [65,0,54,2,0,65,...leb(154,true),32,1]
+  const aligned = [65,112,113] // address & -16
+  const invoke = [65,16,16,24,33]
+  const cleanup = [16,...leb(527),26,32]
+  // Two paired sites have shared outer exception blocks. Keep their
+  // original v22 endpoints alongside the two matching openers below.
+  const sites = [[0xd68a41,27,153],[0x1366933,30,156]]
+  for (let k=src.indexOf(lock[3],0x29fc3); k>=0 && k<0x1591634; k=src.indexOf(lock[3],k+1)) {
+    const pos = k-3
+    if (!matches(pos,lock) || !matches(pos+10,args)) continue
+    let p = pos+20
+    while (p<pos+34 && !matches(p,aligned)) p++
+    if (p===pos+34) continue
+    p+=3
+    if (src[p]===65) {
+      if (src[++p]&15) continue // constant displacement must preserve alignment
+      while (src[p++]&128) {}
+      if (src[p++]!==106) continue
+    }
+    if (src[p]!==34 || !matches(p+2,invoke)) continue
+    const end = p+2
+    const result = src[end+5]
+    const after = end+6
+    if (src[after+18]===2 && pos!==0xd686f2 && pos!==0x13662f1) continue // additional outer control blocks
+    for (let q=after+107;q<=after+111;q++) {
+      if (!matches(q,cleanup) || src[q+6]!==33 || src[q+8]!==12) continue
+      let last=q+9
+      while (src[last++]&128) {}
+      if (matches(last,[11,32,result,69])) sites.push([pos,end-pos,last+1-pos])
+      break
+    }
+  }
+  if (sites.length !== 6054) throw new Error('Unexpected 2P vector layout: '+sites.length)
   const parts = []
   let from = 0
   function edit(offset, length, bytes) {
@@ -174,12 +225,12 @@ async function meshRuntime(blob, crowd = true) {
     parts.push(src.subarray(from,offset),new Uint8Array(bytes))
     from = offset + length
   }
-  edit(12941,6,[...leb(30527),...leb(30394)])
-  edit(43470,0,[3])
+  edit(12941,6,[...leb(30526+types.length),...leb(30393+types.length)])
+  edit(43470,0,types)
   edit(43482,3,[...leb(205),35])
   edit(43649,0,[...Array(7).fill([127,1,65,0,11]).flat(),126,1,66,0,11])
-  edit(107715,4,leb(25854655 + growth + publishGrowth + pages.length + lookup.length + remember.length + helper.length))
-  edit(107719,3,leb(30394))
+  edit(107715,4,leb(25854655 + growth + publishGrowth + pages.length + lookup.length + remember.length + extra))
+  edit(107719,3,leb(30393+types.length))
   edit(0x2509c,2,leb(3754 + publishGrowth))
   edit(0x2509e,1,[4])
   edit(0x250a5,0,begin)
@@ -191,14 +242,18 @@ async function meshRuntime(blob, crowd = true) {
   // discarded on failure. Avoid clearing the entire texture first.
   edit(0x254eb,9,Array(9).fill(1))
   edit(0x25ef3,0,finish)
+  edit(...scalarEdits[0])
   edit(0x26eb5,2,leb(769 + growth))
   edit(0x26f42,8,branches)
   edit(0x27139,0,body)
+  for (const entry of scalarEdits.slice(1)) edit(...entry)
   for (const [base,end,length] of sites) {
     // Preserve address arithmetic (including local.tee) and result local.
     const fast = [...src.subarray(base+18,base+end),0x10,...leb(30744),
       ...src.subarray(base+end+4,base+end+6)]
-    edit(base,length,[...fast,...Array(length-fast.length).fill(1)])
+    // Update only the private buffer, without allocating thousands of Blob parts.
+    src.set(fast,base)
+    src.fill(1,base+fast.length,base+length)
   }
   // Skip only the repeated low-core warning in the 2P thread scheduler.
   // Leave the scheduling logic and other diagnostics intact.

@@ -18,18 +18,113 @@ test('mesh compatibility leaves all other module versions untouched', async () =
   assert.equal(await adapt(other), other)
 })
 
-test('2P adapter compiles with and without crowd rendering', {
-  skip: !process.env.STEEL_2P_WASM && 'Set STEEL_2P_WASM to a local original guest.wasm',
-}, async () => {
-  const source = await readFile(new URL('./mesh-compat.mjs', import.meta.url), 'utf8')
-  const adapt = vm.runInNewContext(source + '\nmeshRuntime', { crypto: webcrypto, Blob })
-  const original = new Blob([await readFile(process.env.STEEL_2P_WASM)])
-  const before = await WebAssembly.compile(await original.arrayBuffer())
-  for (const crowd of [false, true]) {
-    const result = await adapt(original, crowd)
-    assert.notEqual(result, original)
-    const after = await WebAssembly.compile(await result.arrayBuffer())
-    assert.deepEqual(WebAssembly.Module.imports(after), WebAssembly.Module.imports(before))
-    assert.deepEqual(WebAssembly.Module.exports(after), WebAssembly.Module.exports(before))
-  }
-})
+test(
+  '2P adapter compiles with and without crowd rendering',
+  {
+    skip: !process.env.STEEL_2P_WASM && 'Set STEEL_2P_WASM to a local original guest.wasm',
+  },
+  async () => {
+    const source = await readFile(new URL('./mesh-compat.mjs', import.meta.url), 'utf8')
+    const adapt = vm.runInNewContext(source + '\nmeshRuntime', { crypto: webcrypto, Blob })
+    const original = new Blob([await readFile(process.env.STEEL_2P_WASM)])
+    const before = await WebAssembly.compile(await original.arrayBuffer())
+    for (const crowd of [false, true]) {
+      const result = await adapt(original, crowd)
+      assert.notEqual(result, original)
+      const after = await WebAssembly.compile(await result.arrayBuffer())
+      assert.deepEqual(WebAssembly.Module.imports(after), WebAssembly.Module.imports(before))
+      assert.deepEqual(WebAssembly.Module.exports(after), WebAssembly.Module.exports(before))
+    }
+  },
+)
+
+// Expose the internal accessors only in this in-memory test instance.
+// No game code, constructors or browser services are needed for cache hits.
+test(
+  '2P cache preserves byte order, page offsets and aligned vector pointers',
+  {
+    skip: !process.env.STEEL_2P_WASM && 'Requires a local original guest.wasm',
+  },
+  async () => {
+    const source = await readFile(new URL('./mesh-compat.mjs', import.meta.url), 'utf8')
+    const fn = vm.runInNewContext(source + '\nmeshRuntime', { crypto: webcrypto, Blob })
+    const original = new Blob([await readFile(process.env.STEEL_2P_WASM)])
+    const adapted = await fn(original)
+    assert.notEqual(adapted, original)
+    const b = Buffer.from(await adapted.arrayBuffer())
+    // Extend only the export section (7).
+    let i = 8
+    function read() {
+      let n = 0,
+        k = 0
+      do {
+        n |= (b[i] & 127) << k
+        k += 7
+      } while (b[i++] & 128)
+      return n
+    }
+    function leb(x) {
+      return x < 128 ? [x] : [128 | (x & 127), ...leb(x >> 7)]
+    }
+    while (b[i] !== 7) {
+      i++
+      let size = read()
+      i += size
+    }
+    let start = i++,
+      length = read(),
+      end = i + length,
+      num = read()
+    // The last function is the vector helper. Global 1 is the TLS base.
+    const ids = [524, 535, 536, 537, 544, 550, 558, 559, 30744]
+    const extra = ids.flatMap((id, n) => [2, 120, 48 + n, 0, ...leb(id)]).concat([2, 116, 108, 3, 1])
+    let content = Buffer.concat([Buffer.from(leb(num + 10)), b.subarray(i, end), Buffer.from(extra)])
+    const mod = await WebAssembly.compile(
+      Buffer.concat([
+        b.subarray(0, start),
+        Buffer.from([7, ...leb(content.length)]),
+        content,
+        b.subarray(end),
+      ]),
+    )
+    const m = new WebAssembly.Memory({ initial: 256, maximum: 32768, shared: true })
+    const imports = { env: { memory: m } }
+    for (const { module, name, kind } of WebAssembly.Module.imports(mod))
+      if (kind === 'function')
+        (imports[module] ??= {})[name] = () => {
+          throw Error(name)
+        }
+    const { exports: e } = await WebAssembly.instantiate(mod, imports)
+    const d = new DataView(m.buffer)
+    // Mark the thread-local page cache initialized.
+    d.setUint8(e.tl.value + 408, 1)
+    const owner = 1700000,
+      data = 1800000,
+      out = 1900000
+    for (const [width, put, get] of [
+      [1, e.x6, e.x7],
+      [2, e.x4, e.x5],
+      [4, e.x1, e.x0],
+      [8, e.x2, e.x3],
+    ]) {
+      for (let n = 0; n < 4096; n++) {
+        const page = 0xa0000 + (n % 512),
+          off = n % (4097 - width)
+        const slot = e.tl.value + 24 + 24 * (page % 16)
+        d.setBigUint64(slot, d.getBigUint64(493912, true), true)
+        d.setUint32(slot + 8, owner, true)
+        d.setUint32(slot + 12, page, true)
+        d.setUint32(slot + 16, data, true)
+        const a = page * 4096 + off
+        let v = BigInt.asUintN(width * 8, BigInt(n) * 0x89abcefe12345671n)
+        if (width !== 8) v = Number(v)
+        const method = width === 8 ? 'getBigUint64' : 'getUint' + width * 8
+        assert.equal(put(owner, a, v), 1)
+        assert.equal(d[method](data + off), v)
+        assert.equal(get(owner, a, out), 1)
+        assert.equal(d[method](out, true), v)
+        if (!(off % 16)) assert.equal(e.x8(owner, a), data + off)
+      }
+    }
+  },
+)
