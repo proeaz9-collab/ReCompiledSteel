@@ -53,12 +53,14 @@ struct DrawPacket {
     Range texture_ids;
     Range texture_formats;
     Range texture_hashes;
+    Range render_state;
 };
-static_assert(sizeof(void*) == 4 && sizeof(DrawPacket) == 37 * sizeof(uint32_t));
+static_assert(sizeof(void*) == 4 && sizeof(DrawPacket) == 39 * sizeof(uint32_t));
 
 FrameData frame;
 DrawPacket packet;
 CommandPacket command_packet;
+std::array<Range, 3> constant_seeds;
 std::array<std::vector<uint8_t>, kVertexStreamSlots> vertices;
 std::vector<uint8_t> indices;
 std::string error;
@@ -211,6 +213,13 @@ EMSCRIPTEN_KEEPALIVE uint32_t rs_capture_front_buffer() { return frame.front_buf
 EMSCRIPTEN_KEEPALIVE const char* rs_capture_error() { return error.c_str(); }
 
 EMSCRIPTEN_KEEPALIVE
+const Range* rs_capture_constant_seeds() {
+    constant_seeds = {Bytes(frame.vs_const_bank), Bytes(frame.ps_const_bank),
+                      Bytes(frame.bool_bank)};
+    return constant_seeds.data();
+}
+
+EMSCRIPTEN_KEEPALIVE
 const CommandPacket* rs_capture_command(uint32_t i) {
     if (i >= frame.commands.size()) {
         Fail("Command index out of range");
@@ -285,6 +294,7 @@ const DrawPacket* rs_capture_geometry(uint32_t i) {
     packet.texture_ids = RecordBytes(draw.textures);
     packet.texture_formats = RecordBytes(draw.texture_fmt);
     packet.texture_hashes = RecordBytes(draw.texture_hash);
+    packet.render_state = RecordBytes(draw.rs);
     uint32_t available_vertices;
     if (!DecodeVertices(draw, available_vertices) || !DecodeIndices(draw, available_vertices)) return nullptr;
     return &packet;

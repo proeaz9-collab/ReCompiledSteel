@@ -135,8 +135,8 @@ jobs:
           name: capture-replay-smoke-test
           path: ${{ runner.temp }}/replay
           if-no-files-found: error
-  sdk-wasm64:
-    name: ReXGlue SDK wasm64 compatibility
+  sdk-wasm32:
+    name: ReXGlue SDK wasm32 compatibility
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -158,18 +158,16 @@ jobs:
             thirdparty/inja thirdparty/libmspack thirdparty/o1heap thirdparty/sdl3 thirdparty/simde \
             thirdparty/spdlog thirdparty/spirv-headers thirdparty/spirv-tools thirdparty/tomlplusplus \
             thirdparty/utfcpp thirdparty/vulkan-headers thirdparty/vulkan-memory-allocator thirdparty/xxHash
-      - name: Build the wasm64 FFmpeg audio libraries
+      - name: Build the wasm32 FFmpeg audio libraries
         run: |
           source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
-          web/runtime/build-ffmpeg-wasm64.sh "$RUNNER_TEMP/rexglue" "$RUNNER_TEMP/ffmpeg-wasm64"
-      - name: Build the SDK platform and audio components in wasm64
+          web/runtime/build-ffmpeg-wasm32.sh "$RUNNER_TEMP/rexglue" "$RUNNER_TEMP/ffmpeg-wasm32"
+      - name: Build the SDK platform and audio components in wasm32
         run: |
           source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
           git -C "$RUNNER_TEMP/rexglue" apply "$GITHUB_WORKSPACE/web/runtime/rexglue-wasm-platform.patch"
           git -C "$RUNNER_TEMP/rexglue" apply "$GITHUB_WORKSPACE/web/runtime/rexglue-wasm-codegen.patch"
           git -C "$RUNNER_TEMP/rexglue" apply "$GITHUB_WORKSPACE/web/runtime/rexglue-wasm-runtime.patch"
-          git -C "$RUNNER_TEMP/rexglue/thirdparty/sdl3" apply \
-            "$GITHUB_WORKSPACE/web/runtime/sdl-wasm64-audio.patch"
           mkdir -p "$RUNNER_TEMP/sdk-probe"
           cat > "$RUNNER_TEMP/sdk-probe/CMakeLists.txt" <<'EOF'
           cmake_minimum_required(VERSION 3.25)
@@ -179,21 +177,21 @@ jobs:
           emcmake cmake -S "$RUNNER_TEMP/sdk-probe" -B "$RUNNER_TEMP/sdk-build" -G Ninja \
             -DCMAKE_BUILD_TYPE=Release -DREXGLUE_ENABLE_TRACY=OFF \
               -DREXGLUE_USE_VULKAN=OFF \
-            -DREXSDK_DIR="$RUNNER_TEMP/rexglue" -DEMSCRIPTEN_SYSTEM_PROCESSOR=wasm64 \
-            -DREXGLUE_WEB_FFMPEG_ROOT="$RUNNER_TEMP/ffmpeg-wasm64" \
-            -DCMAKE_C_FLAGS=-sMEMORY64=1 -DCMAKE_CXX_FLAGS=-sMEMORY64=1
+            -DREXSDK_DIR="$RUNNER_TEMP/rexglue" -DEMSCRIPTEN_SYSTEM_PROCESSOR=wasm32 \
+            -DREXGLUE_WEB_FFMPEG_ROOT="$RUNNER_TEMP/ffmpeg-wasm32" \
+            -DCMAKE_C_FLAGS=-sMEMORY64=0 -DCMAKE_CXX_FLAGS=-sMEMORY64=0
           cmake --build "$RUNNER_TEMP/sdk-build" --target rexcore rexaudio SDL3-static --parallel 4 -- -k 0
       - name: Build the SDL canvas WebGPU diagnostic
         run: |
           source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
           web/graphics/surface/build-smoke-test.sh "$RUNNER_TEMP/rexglue" \
-            "$RUNNER_TEMP/rexglue/out/web-wasm64/libSDL3.a" "$RUNNER_TEMP/sdk-canvas"
+            "$RUNNER_TEMP/rexglue/out/web-wasm32/libSDL3.a" "$RUNNER_TEMP/sdk-canvas"
       - uses: actions/upload-artifact@v4
         with:
           name: browser-sdl-webgpu-smoke-test
           path: ${{ runner.temp }}/sdk-canvas
           if-no-files-found: error
-      - name: Build the SDK runtime as a wasm64 archive
+      - name: Build the SDK runtime as a wasm32 archive
         id: runtime
         run: |
           set -o pipefail
@@ -201,18 +199,18 @@ jobs:
           git -C "$RUNNER_TEMP/rexglue" apply "$GITHUB_WORKSPACE/web/runtime/rexglue-wasm-paged.patch"
           cmake -S "$RUNNER_TEMP/sdk-probe" -B "$RUNNER_TEMP/sdk-build" \
             -DREXGLUE_WEB_MEMORY_ROOT="$GITHUB_WORKSPACE/web/runtime" \
-            -DCMAKE_C_FLAGS="-sMEMORY64=1 -pthread" \
-            -DCMAKE_CXX_FLAGS="-sMEMORY64=1 -pthread -fexceptions"
+            -DCMAKE_C_FLAGS="-sMEMORY64=0 -pthread" \
+            -DCMAKE_CXX_FLAGS="-sMEMORY64=0 -pthread -fexceptions"
           cmake --build "$RUNNER_TEMP/sdk-build" --target rexruntime SDL3-static --parallel 4 \
-            2>&1 | tee "$RUNNER_TEMP/rexglue-wasm64.log"
+            2>&1 | tee "$RUNNER_TEMP/rexglue-wasm32.log"
       - name: Boot ReXGlue and execute a guest function
         run: |
           source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
           web/runtime/check-rexglue-boot.sh "$RUNNER_TEMP/rexglue" \
-            "$RUNNER_TEMP/ffmpeg-wasm64" "$RUNNER_TEMP/rexglue-boot"
+            "$RUNNER_TEMP/ffmpeg-wasm32" "$RUNNER_TEMP/rexglue-boot"
       - uses: actions/upload-artifact@v4
         with:
-          name: rexglue-wasm64-boot-test
+          name: rexglue-wasm32-boot-test
           path: ${{ runner.temp }}/rexglue-boot
           if-no-files-found: error
       - name: Build local package import with the ReXGlue loader
@@ -228,10 +226,10 @@ jobs:
       - name: Report SDK probe outcome
         if: always() && steps.runtime.outcome != 'skipped'
         run: |
-          echo "ReXGlue wasm64 runtime build: ${{ steps.runtime.outcome }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "ReXGlue wasm32 runtime build: ${{ steps.runtime.outcome }}" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always() && steps.runtime.outcome != 'skipped'
         with:
-          name: rexglue-wasm64-sdk-log
-          path: ${{ runner.temp }}/rexglue-wasm64.log
+          name: rexglue-wasm32-sdk-log
+          path: ${{ runner.temp }}/rexglue-wasm32.log
           if-no-files-found: error

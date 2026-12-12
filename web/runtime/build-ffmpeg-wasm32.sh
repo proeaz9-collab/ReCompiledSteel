@@ -18,12 +18,12 @@ cd "$work_dir/build"
 
 "$work_dir/source/configure" --prefix="$output_dir" \
     --cc=emcc --cxx=em++ --ar=emar --ranlib=emranlib --nm=emnm \
-    --enable-cross-compile --target-os=none --arch=wasm64 --disable-asm --disable-autodetect \
+    --enable-cross-compile --target-os=none --arch=wasm32 --disable-asm --disable-autodetect \
     --disable-programs --disable-doc --disable-network --disable-everything \
     --disable-avdevice --disable-avformat --disable-avfilter --disable-swscale --disable-swresample \
     --disable-postproc --enable-pthreads \
     --enable-decoder=xmaframes,wmapro,wmav2,mp3,mp3float --enable-parser=mpegaudio \
-    --extra-cflags='-pthread -sMEMORY64=1' --extra-ldflags='-pthread -sMEMORY64=1' || {
+    --extra-cflags='-pthread -sMEMORY64=0' --extra-ldflags='-pthread -sMEMORY64=0' || {
         cp ffbuild/config.log "$output_dir/config.log"
         exit 1
     }
@@ -41,11 +41,11 @@ int main(void) {
     AVCodecContext* context = avcodec_alloc_context3(decoder);
     if (!context) return 1;
     avcodec_free_context(&context);
-    puts("FFmpeg wasm64 XMA decoder is available");
+    puts("FFmpeg wasm32 XMA decoder is available");
     return 0;
 }
 C
-emcc -sMEMORY64=1 -pthread -sENVIRONMENT=node -I "$output_dir/include" \
+emcc -sMEMORY64=0 -pthread -sENVIRONMENT=node -I "$output_dir/include" \
     "$work_dir/check-xma.c" "$output_dir/lib/libavcodec.a" "$output_dir/lib/libavutil.a" \
     -o "$work_dir/check-xma.cjs"
 node "$work_dir/check-xma.cjs"

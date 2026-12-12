@@ -109,8 +109,8 @@ The opt-in `runtime/rexglue-wasm-paged.patch` connects the SDK guest allocator
 and function dispatcher to this paged memory. Apply it after the platform,
 code generation and runtime patches, then set `REXGLUE_WEB_MEMORY_ROOT` to
 `web/runtime` when configuring for Emscripten. Compile the SDK with
-`-sMEMORY64=1 -pthread` and C++ exceptions. With the resulting runtime, run
-`runtime/check-rexglue-boot.sh /path/to/sdk /path/to/wasm64-ffmpeg /path/to/output`.
+`-sMEMORY64=0 -pthread` and C++ exceptions. With the resulting runtime, run
+`runtime/check-rexglue-boot.sh /path/to/sdk /path/to/wasm32-ffmpeg /path/to/output`.
 The check starts the runtime, mounts game and update paths, and executes a
 test guest function. The package loader additionally verifies XEX loading
 and title update application. Launching the game needs a compiled guest
@@ -136,7 +136,7 @@ test checks that a worker has a stable thread ID, drains queued callbacks
 in order during alertable waits, and can suspend and resume itself through
 the thread state condition variable. The browser backend rejects suspension
 of a different running worker until the guest exposes cooperative safe
-points. Actions builds the SDK runtime as a wasm64 static archive with Vulkan
+points. Actions builds the SDK runtime as a wasm32 static archive with Vulkan
 disabled, using `runtime/rexglue-wasm-runtime.patch` after the platform and
 codegen patches, then runs the boot check with the paged allocator.
 
@@ -147,16 +147,11 @@ give `Load` the path of a WebAssembly side module in its filesystem.
 
 ### Audio dependencies
 
-`runtime/build-ffmpeg-wasm64.sh /path/to/rexglue-sdk /path/to/output` builds
+`runtime/build-ffmpeg-wasm32.sh /path/to/rexglue-sdk /path/to/output` builds
 the pinned FFmpeg submodule with Emscripten and verifies that the resulting
-`wasm64` libraries contain the XMA decoder. Use Node.js 24 or newer for
+`wasm32` libraries contain the XMA decoder. Use Node.js 24 or newer for
 the check. Set `REXGLUE_WEB_FFMPEG_ROOT` to that output directory when
 configuring the WebAssembly SDK with CMake.
-
-Apply `runtime/sdl-wasm64-audio.patch` inside the SDK's pinned
-`thirdparty/sdl3` checkout when building for `wasm64`. It normalizes
-pointers received by the SDL Web Audio callbacks before indexing
-WebAssembly memory.
 
 ### SDL browser surface
 
@@ -166,7 +161,7 @@ can upload an already-rendered RGBA8 frame from Wasm memory and present it
 on that canvas. The live SDK runtime still needs a browser graphics provider
 to render the game's frames.
 
-With Emscripten 4.0.10, the patched SDK and its wasm64 SDL3 archive, build
+With Emscripten 4.0.10, the patched SDK and its wasm32 SDL3 archive, build
 the standalone diagnostic from the `web` directory:
 
 ```sh
@@ -174,8 +169,8 @@ graphics/surface/build-smoke-test.sh /path/to/rexglue-sdk /path/to/libSDL3.a
 python3 -m http.server --directory graphics/surface/build 8080
 ```
 
-Open `http://localhost:8080/smoke.html` in a browser with WebGPU and
-wasm64 support. The diagnostic checks canvas pixels after sending test
+Open `http://localhost:8080/smoke.html` in a browser with WebGPU.
+The diagnostic checks canvas pixels after sending test
 frames with padded rows and a change in resolution. GitHub Actions
 publishes the same build as `browser-sdl-webgpu-smoke-test`.
 
@@ -256,7 +251,7 @@ constants. The second pass samples a copy of the first pass's output.
 viewport and clear commands, draw indices and resolve records in capture
 order. It pairs the draw records with dispatcher and callback commands.
 This sequence supports replay diagnostics. The renderer still needs the
-vertex formats, pipeline state and attachment mappings for an actual frame.
+vertex formats and attachment mappings for an actual frame.
 
 `graphics/replay/draw.mjs` builds a WebGPU pipeline from the binding
 manifests produced by the shader translator. Supply the shader modules,
@@ -267,6 +262,14 @@ a `GPUTextureView`. Upload before decoding the next draw and keep its
 buffers until the commands using them have been submitted. The caller
 owns the textures and provides any shader-specific shared constants.
 
-This path requires per-draw constant snapshots. Full-frame replay still
-needs automatic vertex layouts, pipeline state, render target switching,
-and a fallback when snapshots are missing.
+Use `geometry(operation.index, operation.command)` for draw operations.
+When snapshots are missing, the reader reconstructs constant banks from
+the frame seeds and preceding float register writes. Boolean constants
+fall back to the frame seed. Calling `geometry(index)` alone preserves
+missing snapshots as null.
+
+`capturePipelineState(draw, { colorFormat, depthFormat, useCull })`
+translates primitive, blend and depth state for a single color attachment.
+Supply a depth format when the pass has a depth attachment. Culling is
+opt-in and returns null for a draw with both faces culled. Full-frame
+replay still requires automatic vertex layouts and render target mapping.

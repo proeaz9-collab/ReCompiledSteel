@@ -2,6 +2,12 @@ diff --git a/CMakeLists.txt b/CMakeLists.txt
 index 9b3cdf5..2baefab 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
+@@ -97,4 +97,4 @@
+ # Enforce x64 architecture
+-if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
++if(NOT EMSCRIPTEN AND NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+     message(FATAL_ERROR "ReXGlue only supports 64‑bit architectures (x86_64 or ARM64)")
+ endif()
 @@ -114,7 +114,7 @@ function(rex_config_postfix target)
          RELWITHDEBINFO_POSTFIX "${CMAKE_RELWITHDEBINFO_POSTFIX}")
  endfunction()

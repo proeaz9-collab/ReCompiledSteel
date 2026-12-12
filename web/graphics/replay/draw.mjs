@@ -130,3 +130,46 @@ export async function createCapturePipeline(device, { vertex, fragment, buffers,
     },
   }
 }
+
+// Xenos RB_DEPTHCONTROL, RB_BLENDCONTROL and PA_SU_SC_MODE_CNTL values.
+const comparisons = ['never', 'less', 'equal', 'less-equal', 'greater', 'not-equal', 'greater-equal', 'always']
+const blendOperations = ['add', 'subtract', 'min', 'max', 'reverse-subtract']
+const blendFactors = {
+  0: 'zero', 1: 'one', 4: 'src', 5: 'one-minus-src', 6: 'src-alpha',
+  7: 'one-minus-src-alpha', 8: 'dst', 9: 'one-minus-dst', 10: 'dst-alpha',
+  11: 'one-minus-dst-alpha', 12: 'constant', 13: 'one-minus-constant',
+  14: 'constant', 15: 'one-minus-constant', 16: 'src-alpha-saturated',
+}
+
+function blendComponent(control) {
+  const operation = blendOperations[(control >>> 5) & 7] ?? 'add'
+  const ignoresFactors = operation === 'min' || operation === 'max'
+  return {
+    operation,
+    srcFactor: ignoresFactors ? 'one' : blendFactors[control & 31] ?? 'one',
+    dstFactor: ignoresFactors ? 'one' : blendFactors[(control >>> 8) & 31] ?? 'one',
+  }
+}
+
+export function capturePipelineState(draw, { colorFormat, depthFormat, useCull = false }) {
+  const state = draw.renderState
+  const primitive = { topology: draw.topology }
+  if (draw.topology === 'triangle-strip' && draw.indexFormat) primitive.stripIndexFormat = draw.indexFormat
+  if (useCull) {
+    const cull = state[7] & 3
+    if (cull === 3) return null // WebGPU has no front-and-back cull mode.
+    primitive.cullMode = ['none', 'front', 'back'][cull]
+    primitive.frontFace = state[7] & 4 ? 'cw' : 'ccw'
+  }
+  const target = { format: colorFormat }
+  if (state[10] >>> 31 && state[9]) {
+    target.blend = { color: blendComponent(state[9]), alpha: blendComponent(state[9] >>> 16) }
+  }
+  const depthControl = state[2]
+  const depthStencil = depthFormat && {
+    format: depthFormat,
+    depthWriteEnabled: Boolean(depthControl & 4),
+    depthCompare: depthControl & 2 ? comparisons[(depthControl >>> 4) & 7] : 'always',
+  }
+  return { primitive, targets: [target], depthStencil }
+}

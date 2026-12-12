@@ -99,3 +99,16 @@ index 2b93005..091fb78 100644
 +#endif  // !REX_PLATFORM_WEB
 +
  }  // namespace rex::runtime
+diff --git a/src/kernel/crt/heap.cpp b/src/kernel/crt/heap.cpp
+index 1bebea9..55646c8 100644
+--- a/src/kernel/crt/heap.cpp
++++ b/src/kernel/crt/heap.cpp
+@@ -35,6 +35,6 @@ namespace {
+
+ struct SizeHeader {
+-  uint64_t requested_size;
+-  uint64_t reserved;  // padding to O1HEAP_ALIGNMENT
++  uintptr_t requested_size;
++  uintptr_t reserved;  // padding to O1HEAP_ALIGNMENT
+ };
+ static_assert(sizeof(SizeHeader) == O1HEAP_ALIGNMENT,

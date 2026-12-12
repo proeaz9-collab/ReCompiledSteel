@@ -3,13 +3,12 @@ set -euo pipefail
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 sdk_dir="$(cd -- "${1:?Provide the patched SDK checkout}" && pwd)"
-ffmpeg_dir="$(cd -- "${2:?Provide the wasm64 FFmpeg directory}" && pwd)"
+ffmpeg_dir="$(cd -- "${2:?Provide the wasm32 FFmpeg directory}" && pwd)"
 output_dir="${3:?Provide the output directory}"
 mkdir -p -- "$output_dir"
-sdk_lib="$sdk_dir/out/web-wasm64"
+sdk_lib="$sdk_dir/out/web-wasm32"
 
-# Keep the SDK ABI, then lower memory addressing for browsers without Memory64.
-"${EMXX:-em++}" -std=c++23 -O1 -sMEMORY64=2 -msimd128 -fexceptions -pthread \
+"${EMXX:-em++}" -std=c++23 -O1 -sMEMORY64=0 -msimd128 -fexceptions -pthread \
     -sPTHREAD_POOL_SIZE=2 -sPROXY_TO_PTHREAD=1 -sASYNCIFY=1 -sEXIT_RUNTIME=1 \
     -sALLOW_MEMORY_GROWTH=1 -sENVIRONMENT=node,web,worker \
     -sEXPORTED_RUNTIME_METHODS=FS \

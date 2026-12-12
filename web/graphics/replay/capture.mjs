@@ -8,17 +8,61 @@ const drawOrigins = [null, 'indexed', 'indexed', 'inline', 'inline']
 
 export async function createCaptureReader() {
   const decoder = await createDecoder()
+  let constantState
+  let nextConstantCommand = 0
   const error = () => new Error(decoder.UTF8ToString(decoder._rs_capture_error()))
   function words(pointer, count) {
     if (!pointer) throw error()
     const view = new DataView(decoder.HEAPU8.buffer, pointer, count * 4)
     return Array.from({ length: count }, (_, index) => view.getUint32(index * 4, true))
   }
+  function command(index) {
+    const [type, , address, length] = words(decoder._rs_capture_command(index), 4)
+    return { type, data: new DataView(decoder.HEAPU8.buffer, address, length) }
+  }
+
+  function constantsAt(index) {
+    if (!constantState || index < nextConstantCommand - 1) {
+      const seeds = words(decoder._rs_capture_constant_seeds(), 6)
+      const names = ['vertex', 'fragment', 'boolean']
+      constantState = Object.fromEntries(names.map((name, slot) => {
+        const size = name === 'boolean' ? 32 : 4096
+        const start = seeds[slot * 2]
+        return [name, seeds[slot * 2 + 1] === size
+          ? decoder.HEAPU8.slice(start, start + size) : new Uint8Array(size)]
+      }))
+      nextConstantCommand = 0
+    }
+    while (nextConstantCommand <= index) {
+      const { type, data } = command(nextConstantCommand++)
+      const length = data.byteLength
+      if (type === 19 || type === 26 || type === 201 || type === 202) {
+        const bank = type === 19 || type === 201 ? constantState.vertex : constantState.fragment
+        const synthetic = type >= 201
+        const header = synthetic ? 0 : 16
+        const values = synthetic ? 8 : 32
+        if (length < values + 16) continue
+        const start = data.getUint32(header)
+        if (start >= 256) continue
+        const count = Math.min(data.getUint32(header + 4), 256 - start, Math.floor((length - values) / 16))
+        bank.set(new Uint8Array(data.buffer, data.byteOffset + values, count * 16), start * 16)
+      } else if (((type >= 20 && type <= 23) || (type >= 27 && type <= 30)) && length >= 32) {
+        const fragment = type >= 27
+        const register = data.getUint32(16)
+        if (register >= 256) continue
+        const bank = fragment ? constantState.fragment : constantState.vertex
+        new DataView(bank.buffer).setUint32(register * 16 + (type - (fragment ? 27 : 20)) * 4, data.getUint32(20))
+      }
+    }
+    return constantState
+  }
+
   return {
     load(bytes) {
       if (!(bytes instanceof Uint8Array) || bytes.length > maxFrameBytes) {
         throw new RangeError('Invalid capture input or length')
       }
+      constantState = undefined
       const pointer = decoder._malloc(bytes.length)
       if (!pointer) throw new Error('Could not allocate capture input')
       try {
@@ -52,8 +96,8 @@ export async function createCaptureReader() {
         resolves.set(command, entries)
       }
       for (let index = 0; index < decoder._rs_capture_command_count(); index++) {
-        const [type, , address, length] = words(decoder._rs_capture_command(index), 4)
-        const data = new DataView(decoder.HEAPU8.buffer, address, length)
+        const { type, data } = command(index)
+        const length = data.byteLength
         switch (type) {
           case commandTypes.target:
             yield { type: 'target', key: length >= 20 ? data.getUint32(16) : null }
@@ -76,7 +120,7 @@ export async function createCaptureReader() {
             let draw
             while ((draw = draws[kind][cursor[kind]])) {
               cursor[kind]++
-              yield { type: 'draw', index: draw.index }
+              yield { type: 'draw', index: draw.index, command: index }
               if (draw.dispatched) break
             }
             break
@@ -88,10 +132,10 @@ export async function createCaptureReader() {
             const firstInline = inline && !inline.dispatched
             if (firstIndexed && (!firstInline || indexed.index < inline.index)) {
               cursor.indexed++
-              yield { type: 'draw', index: indexed.index }
+              yield { type: 'draw', index: indexed.index, command: index }
             } else if (firstInline) {
               cursor.inline++
-              yield { type: 'draw', index: inline.index }
+              yield { type: 'draw', index: inline.index, command: index }
             }
             break
           }
@@ -104,14 +148,18 @@ export async function createCaptureReader() {
     },
     // Buffer views refer to WASM scratch data until the next geometry or
     // load call. Upload to the GPU or copy data before requesting another draw.
-    geometry(drawIndex) {
+    geometry(drawIndex, commandIndex) {
       if (!Number.isInteger(drawIndex) || drawIndex < 0 || drawIndex >= decoder._rs_capture_draw_count()) {
         throw new RangeError('Draw index out of range')
+      }
+      if (commandIndex !== undefined && (!Number.isInteger(commandIndex) ||
+          commandIndex < 0 || commandIndex >= decoder._rs_capture_command_count())) {
+        throw new RangeError('Draw command index out of range')
       }
       const pointer = decoder._rs_capture_geometry(drawIndex)
       if (!pointer) throw error()
       const heap = decoder.HEAPU8
-      const packet = new DataView(heap.buffer, pointer, 37 * 4)
+      const packet = new DataView(heap.buffer, pointer, 39 * 4)
       const word = index => packet.getUint32(index * 4, true)
       const range = index => heap.subarray(word(index), word(index) + word(index + 1))
       const streams = []
@@ -129,7 +177,14 @@ export async function createCaptureReader() {
         format: formats.getUint32(slot * 4, true),
         hash: hashes.getBigUint64(slot * 8, true),
       }))
+      const snapshots = { vertex: bank(25), fragment: bank(27), boolean: bank(29) }
+      if (commandIndex !== undefined && Object.values(snapshots).some(value => !value)) {
+        const fallback = constantsAt(commandIndex)
+        for (const name of Object.keys(snapshots)) snapshots[name] ??= fallback[name].slice()
+      }
+      const renderState = view(37)
       return {
+        renderState: Array.from({ length: renderState.byteLength / 4 }, (_, i) => renderState.getUint32(i * 4, true)),
         topology: topologies[word(0)],
         count: word(1),
         indexFormat: indexFormats[word(2)],
@@ -138,7 +193,7 @@ export async function createCaptureReader() {
         viewport: [word(17), word(18), word(19), word(20)],
         vertexShader: packet.getBigUint64(21 * 4, true),
         fragmentShader: packet.getBigUint64(23 * 4, true),
-        constants: { vertex: bank(25), fragment: bank(27), boolean: bank(29) },
+        constants: snapshots,
         textures,
       }
     },

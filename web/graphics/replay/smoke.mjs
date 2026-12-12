@@ -1,5 +1,5 @@
 import { createCaptureReader } from './capture.mjs'
-import { createCapturePipeline } from './draw.mjs'
+import { capturePipelineState, createCapturePipeline } from './draw.mjs'
 import { makeCapture } from './fixture.mjs'
 
 function assert(value, message) {
@@ -34,13 +34,14 @@ async function checkGpu(reader, operations, canvas) {
       samplers: [{ group: 1, binding: 60, slot: 0 }],
     } },
     buffers: [{ arrayStride: 8, attributes: [{ format: 'float32x2', offset: 0, shaderLocation: 0 }] }],
-    targets: [{ format: 'rgba8unorm' }],
   }
+  const createPipeline = draw => createCapturePipeline(device, {
+    ...pipelineOptions,
+    ...capturePipelineState(draw, { colorFormat: 'rgba8unorm' }),
+  })
   const [listPipeline, stripPipeline] = await Promise.all([
-    createCapturePipeline(device, { ...pipelineOptions, primitive: { topology: 'triangle-list' } }),
-    createCapturePipeline(device, {
-      ...pipelineOptions, primitive: { topology: 'triangle-strip', stripIndexFormat: 'uint32' },
-    }),
+    createPipeline(reader.geometry(0)),
+    createPipeline(reader.geometry(2)),
   ])
   const texture = device.createTexture({
     size: [1, 1], format: 'rgba8unorm',
@@ -90,7 +91,7 @@ async function checkGpu(reader, operations, canvas) {
             view: target.createView(), clearValue: clear, loadOp: 'clear', storeOp: 'store',
           }] })
           pass.setViewport(...viewport, 0, 1)
-          const draw = reader.geometry(operation.index)
+          const draw = reader.geometry(operation.index, operation.command)
           const pipeline = draw.topology === 'triangle-strip' ? stripPipeline : listPipeline
           const entry = pipeline.upload(draw, {
             specConstants: 2,
@@ -145,12 +146,12 @@ export async function runReplayCheck(canvas) {
     { type: 'target', key: 0x7000 },
     { type: 'viewport', rect: [0, 0, 16, 16] },
     { type: 'clear', flags: 0x3f, argb: 0xff000000 },
-    { type: 'draw', index: 0 },
+    { type: 'draw', index: 0, command: 3 },
     { type: 'endPass' },
     { type: 'resolve', command: 4, texture: 0x82001000, physical: 0x1200, fetch: [1, 2, 3, 4, 5, 6] },
     { type: 'target', key: 0x8000 },
-    { type: 'draw', index: 1 },
-    { type: 'draw', index: 2 },
+    { type: 'draw', index: 1, command: 6 },
+    { type: 'draw', index: 2, command: 7 },
   ]
   assert(JSON.stringify(operations) === JSON.stringify(expected), 'Unexpected render operation order')
   const quad = reader.geometry(0)
@@ -177,6 +178,30 @@ export async function runReplayCheck(canvas) {
   new DataView(missing.buffer).setUint32(headerBytes + 73 * 4, 0xffffffff, true)
   reader.load(missing)
   assert(reader.geometry(0).constants.vertex === null, 'Missing constant snapshot was not preserved')
+  const commandTable = headerBytes + 3 * 172 * 4
+  const commandBlob = commandTable + 8 * 16 + 36
+  const missingView = new DataView(missing.buffer)
+  missingView.setUint32(40 + 16, 0x41800000)
+  const viewportRecord = commandTable + 16
+  const viewportPayload = commandBlob + missingView.getUint32(viewportRecord + 12, true)
+  missingView.setUint32(viewportRecord, 20, true)
+  missingView.setUint32(viewportPayload + 16, 1)
+  missingView.setUint32(viewportPayload + 20, 0x42000000)
+  reader.load(missing)
+  const word = draw => new DataView(draw.constants.vertex.buffer, draw.constants.vertex.byteOffset).getUint32(16)
+  assert(word(reader.geometry(0, 3)) === 0x42000000, 'Missing constant write fallback')
+  assert(word(reader.geometry(0, 0)) === 0x41800000, 'Constant state did not reset for an earlier draw')
+  const state = reader.geometry(0).renderState
+  state[2] = 0x36 // z-test + z-write, less-equal
+  state[7] = 6 // cull back, clockwise
+  state[9] = 0x01010106 // source alpha / one, alpha one / one
+  state[10] = 0x80000000
+  const options = capturePipelineState({ ...strip, renderState: state }, {
+    colorFormat: 'rgba8unorm', depthFormat: 'depth32float', useCull: true,
+  })
+  assert(options.depthStencil.depthCompare === 'less-equal' && options.depthStencil.depthWriteEnabled &&
+    options.primitive.cullMode === 'back' && options.primitive.stripIndexFormat === 'uint32' &&
+    options.targets[0].blend.color.srcFactor === 'src-alpha', 'Render-state translation mismatch')
 
   new DataView(malformed.buffer).setUint32(headerBytes + 73 * 4, malformed.length, true)
   reader.load(malformed)
