@@ -35,17 +35,35 @@ struct Transform {
   w0: vec4f, w1: vec4f, w2: vec4f,
 }
 @group(0) @binding(4) var<storage,read> transforms: array<Transform>;
-@vertex fn mesh(@location(0) position: vec3f, @location(1) uv: vec2f,
+// Skin records are 60 rows of bone transforms followed by optional
+// full-precision weights, four per row. Indices are local to each palette.
+@group(0) @binding(5) var<storage,read> skin: array<vec4f>;
+@vertex fn mesh(@builtin(vertex_index) vertexId: u32, @location(0) position: vec3f, @location(1) uv: vec2f,
     @location(9) normal: u32, @location(10) tag: u32) -> Vertex {
   let material = tag & 255u;
-  let transform = transforms[tag >> 8u];
+  let transform = transforms[(tag >> 8u) & 2047u];
   let p0 = transform.p0;
   let p1 = transform.p1;
   let p2 = transform.p2;
   let p3 = transform.p3;
-  let w0 = transform.w0;
-  let w1 = transform.w1;
-  let w2 = transform.w2;
+  var w0 = transform.w0;
+  var w1 = transform.w1;
+  var w2 = transform.w2;
+  if ((tag & 0x80000000u) != 0u) {
+    let palette = u32(transform.w0.x);
+    let a = palette + 3u * ((tag >> 19u) & 31u);
+    w0 = skin[a];
+    w1 = skin[a+1u];
+    w2 = skin[a+2u];
+    if ((tag & 0x40000000u) != 0u) {
+      let b = palette + 3u * ((tag >> 24u) & 31u);
+      let index = vertexId - u32(transform.w0.y);
+      let t = skin[palette + 60u + index/4u][index%4u];
+      w0 = mix(skin[b],w0,t);
+      w1 = mix(skin[b+1u],w1,t);
+      w2 = mix(skin[b+2u],w2,t);
+    }
+  }
   let v = vec4f(position, 1.0);
   let world = vec4f(dot(w0,v), dot(w1,v), dot(w2,v), 1.0);
   let clip = vec4f(dot(p0,world), dot(p1,world), dot(p2,world), dot(p3,world));
@@ -190,22 +208,51 @@ export function stageMaterial(hash) {
   return 0
 }
 
+// Material occupies bits 0..7 and the packed draw slot bits 8..18.
+// Zero means invalid. Rigid vertices may contain an unused sentinel bone.
+export function skinTag(indices, t) {
+  const a = indices & 255, b = indices >>> 8 & 255
+  if (a >= 20 || !(t >= 0 && t <= 1) || (t !== 1 && b >= 20)) return 0
+  return 0x80000000 | (a << 19) | (t === 1 ? 0 : 0x40000000 | (b << 24))
+}
+
+// Only the shadow and bot need positions before GPU submission. Project
+// just Y for contact candidates, then X/Z for points at floor height.
+function contactAxis(v, j, skin, base, tag, index, axis) {
+  const a = base + (tag >>> 19 & 31)*12 + axis*4
+  let p = skin[a], q = skin[a+1], r = skin[a+2], s = skin[a+3]
+  if (tag & 0x40000000) {
+    const b = base + (tag >>> 24 & 31)*12 + axis*4
+    const t = skin[base+240+index]
+    p = t*p + (1-t)*skin[b]
+    q = t*q + (1-t)*skin[b+1]
+    r = t*r + (1-t)*skin[b+2]
+    s = t*s + (1-t)*skin[b+3]
+  }
+  return Math.fround(v[j]*p + v[j+1]*q + v[j+2]*r + s)
+}
+
 // Use the lowest visible points on the skinned legs. Do not project
 // menu previews, elevated arms or airborne robots onto the spectators.
-export function locateContacts(passes, vertices, out) {
+export function locateContacts(passes, vertices, out, skin, words) {
   out.fill(0)
   let count = 0
-  for (const {vb,matrix,vertexEnd = matrix} of passes) {
+  for (const {vb,matrix,vertexEnd = matrix,skinOffset} of passes) {
     if (vertexEnd - vb < 24000) continue
     const start = vb / 4, end = vertexEnd / 4
+    const point = (j,axis) => skinOffset === undefined ? vertices[j+axis] :
+      contactAxis(vertices,j,skin,skinOffset,words[j+5],(j-start)/6,axis)
     let floor = -Infinity
-    for (let j=start; j<end; j+=6) floor = Math.max(floor, vertices[j+1])
+    for (let j=start; j<end; j+=6) {
+      floor = Math.max(floor, point(j,1))
+      if (floor > -9) break
+    }
     if (floor < -16 || floor > -9) continue
     let x = 0, z = 0, n = 0
     for (let j=start; j<end; j+=6) {
-      if (vertices[j+1] < floor - 1.4) continue
-      x += vertices[j]
-      z += vertices[j+2]
+      if (point(j,1) < floor - 1.4) continue
+      x += point(j,0)
+      z += point(j,2)
       n++
     }
     if (!n) continue
@@ -253,6 +300,7 @@ export function outsideCamera(v, begin, end, m) {
 // Only join adjacent strips with exactly the same material bindings and
 // pipeline. The restart token resets triangle winding between strips.
 export function packStrips(batches, words, shorts, indices, transforms) {
+  const transformFloats = new Float32Array(transforms.buffer, transforms.byteOffset, transforms.length)
   let vertex = 0, count = 0, slots = 0, draws = 0, run
   const commands = []
   for (const batch of batches) {
@@ -282,6 +330,12 @@ export function packStrips(batches, words, shorts, indices, transforms) {
     transforms.set(words.subarray(matrix, matrix+28), slots*28)
     // Compaction only moves vertices toward the beginning of the buffer.
     words.copyWithin(vertex*6, batch.vb/4, batch.vertexEnd/4)
+    // vertex_index includes baseVertex, also for merged strips.
+    if (batch.skinOffset !== undefined) {
+      const meta = slots*28+16
+      transformFloats[meta] = batch.skinOffset/4
+      transformFloats[meta+1] = vertex
+    }
     const slot = slots++ << 8
     for (let j=vertex*6+5; j<(vertex+n)*6; j+=6) words[j] |= slot
     vertex += n
@@ -337,6 +391,7 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
     { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
     { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: {} },
     { binding: 3, visibility: GPUShaderStage.FRAGMENT, buffer: {type:'uniform'} },
+    { binding: 5, visibility: GPUShaderStage.VERTEX, buffer: {type:'read-only-storage'} },
     { binding: 4, visibility: GPUShaderStage.VERTEX, buffer: {type:'read-only-storage'} },
   ] })
   const layout = device.createPipelineLayout({ bindGroupLayouts: [bindings] })
@@ -420,6 +475,11 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
   const transforms = new Uint32Array(2048 * 28)
   const transformBuffer = device.createBuffer({size:transforms.byteLength,
     usage:GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST})
+  // Reserve space for one palette per draw and one weight per vertex,
+  // with each weight list padded to a vec4 boundary.
+  const skin = new Float32Array(2048*244 + 4*Math.ceil(16*1024*1024/96))
+  const skinBuffer = device.createBuffer({size:skin.byteLength,
+    usage:GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST})
   const dark = device.createTexture({size:[1,1], format:'rgba8unorm',
     usage: GPUTextureUsage.TEXTURE_BINDING})
   const darkView = dark.createView()
@@ -441,6 +501,7 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
       { binding: 0, resource: texture.createView() }, { binding: 1, resource: filtering },
       { binding: 2, resource: mask?.createView() ?? darkView },
       { binding: 3, resource: {buffer:stage} },
+      { binding: 5, resource: {buffer:skinBuffer} },
       { binding: 4, resource: {buffer:transformBuffer} },
     ] })
     return { texture, group, mask, size: Math.ceil(rgba.byteLength * (levels > 1 ? 4/3 : 1)) + (glow?.byteLength ?? 0) }
@@ -504,7 +565,7 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
     const batches = []
     const streams = new Map()
     const armorPasses = []
-    let used = 0, cursor = 0, meshes = 0
+    let used = 0, cursor = 0, meshes = 0, skinUsed = 0
     for (let i = 0; i < count; ++i) {
       const record = start
       let size = view.getUint32(record, true)
@@ -571,29 +632,37 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
         const weighted = armor && palette && palette + 964 <= view.byteLength &&
           view.getUint32(palette + 960, true) === view.getUint32(record + 52, true)
         if (stride === 44 && !weighted) continue
+        const skinOffset = weighted ? skinUsed : undefined
+        const skinEnd = weighted ? skinUsed + 240 + (stride === 44 ? Math.ceil((last-first+1)/4)*4 : 0) : skinUsed
+        if (skinEnd > skin.length) continue
+        if (weighted) skin.set(new Float32Array(view.buffer, palette, 240), skinUsed)
         let valid = true
+        const kind = beam ? 3 : fallback ? 2 : armor ? 1 : stageKind
         for (let j = first; j <= last; j++) {
           const src = data + j * stride
           const dst = vb / 4 + (j - first) * 6
+          let tag = kind
           if (weighted) {
-            const normal = skinVertex(view, src, palette, floats, dst, stride)
-            if (normal < 0) { valid = false; break }
-            words[dst + 4] = normal
-          } else {
-            words[dst] = view.getUint32(src)
-            words[dst + 1] = view.getUint32(src + 4)
-            words[dst + 2] = view.getUint32(src + 8)
-            words[dst + 4] = stride === 32 && (armor || fallback) ? view.getUint32(src + 20) : 0
+            const t = stride === 32 ? 1 : view.getFloat32(src+16)
+            const flags = skinTag(view.getUint32(src+stride-16), t)
+            if (!flags) { valid = false; break }
+            if (t !== 1) skin[skinUsed+240+j-first] = t
+            tag |= flags
           }
+          words[dst] = view.getUint32(src)
+          words[dst + 1] = view.getUint32(src + 4)
+          words[dst + 2] = view.getUint32(src + 8)
           words[dst + 3] = view.getUint32(src + stride - 4)
+          words[dst + 4] = weighted ? view.getUint32(src+stride-12) :
+            stride === 32 && (armor || fallback) ? view.getUint32(src + 20) : 0
           if (beam) words[dst + 4] = stageKind === 3 ? 0xafffd699 : view.getUint32(src + 24)
-          words[dst + 5] = beam ? 3 : fallback ? 2 : armor ? 1 : stageKind
+          words[dst + 5] = tag
         }
         if (!valid || (weighted && view.getUint32(palette + 960, true) !== view.getUint32(record + 52, true))) continue
         for (let j = 0; j < 28; j++) words[matrix / 4 + j] = view.getUint32(constants + j * 4, true)
-        if (weighted) floats.set([1,0,0,0,0,1,0,0,0,0,1,0],matrix/4+16)
+        skinUsed = skinEnd
         if (!armor && outsideCamera(floats, vb/4, vertexEnd/4, matrix/4)) continue
-        batches.push({ armor, beam, scenery: !armor && !fallback && stageKind !== 4, group: fallback ? white.group : material(view, record, true), indexCount, vb, vertexEnd, matrix, ib, baseVertex: -first })
+        batches.push({ armor, beam, skinOffset, scenery: !armor && !fallback && stageKind !== 4, group: fallback ? white.group : material(view, record, true), indexCount, vb, vertexEnd, matrix, ib, baseVertex: -first })
         if (armor) armorPasses.push(batches.at(-1))
         cursor = end
         meshes++
@@ -634,7 +703,7 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
     }
     if (!used && !cursor) return
     if (cursor) {
-      locateContacts(armorPasses, floats, contacts)
+      locateContacts(armorPasses, floats, contacts, skin, words)
       device.queue.writeBuffer(stage, 0, contacts)
     }
     opponent?.tick(cursor ? contacts : null)
@@ -651,6 +720,7 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
     if (vertexBytes) {
       shorts.set(packed.subarray(0,indexBytes/2),vertexBytes/2)
       device.queue.writeBuffer(geometry, 0, storage, 0, vertexBytes + indexBytes)
+      if (skinUsed) device.queue.writeBuffer(skinBuffer, 0, skin.buffer, 0, skinUsed*4)
       device.queue.writeBuffer(transformBuffer, 0, transforms.buffer, 0, slots*112)
     }
     if (used && (!buffer || buffer.size < used * 4)) {

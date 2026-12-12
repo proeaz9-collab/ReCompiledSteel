@@ -72,6 +72,12 @@ int main() {
     assert(memory.MapContiguous(0xC0011000u, 0x1000));
     assert(memory.Store<uint16_t>(0xA0010FFFu, 0xBCDEu));
     assert(span[0] == 0xBC && span[1] == 0xDE);
+    std::array<uint8_t, 0x1002> bulk{};
+    span[0x1001] = 0xDA;
+    assert(memory.ReadBytes(0xE000FFFFu, bulk));
+    assert(bulk[0] == 0xBC && bulk[1] == 0xDE && bulk.back() == 0xDA);
+    const auto preserved = bulk;
+    assert(!memory.ReadBytes(0xA0012000u, bulk) && bulk == preserved);
     assert(!memory.MapContiguous(0xA000F000u, 0x4000));
     assert(!memory.MappedPointer(0xA000F000u, 1));
     assert(!memory.UnmapContiguous(0xA0010000u, 0x2000));

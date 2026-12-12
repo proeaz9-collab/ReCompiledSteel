@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { skinVertex, sameArmorPass } from './live.mjs'
+import { skinVertex, sameArmorPass, skinTag, locateContacts } from './live.mjs'
 
 function fixture() {
   const view = new DataView(new ArrayBuffer(1024))
@@ -50,4 +50,37 @@ test('copied armor passes require the same camera and complete index strip', () 
   camera[31] = 0
   indices[7] = 4
   assert.equal(matches(), false)
+})
+
+test('GPU skin data leaves material and all eleven transform bits free', () => {
+  for (let a=0; a<20; ++a) for (let b=0; b<20; ++b) {
+    const tag = skinTag(a | (b << 8), 0.25) | (2047 << 8) | 1
+    assert.equal(tag >>> 19 & 31, a)
+    assert.equal(tag >>> 24 & 31, b)
+    assert.equal(tag >>> 8 & 2047, 2047)
+    assert.equal(tag & 255, 1)
+    assert.equal(tag >>> 30, 3)
+  }
+  assert.equal(skinTag(0xff13,1) >>> 30, 2)
+  for (const [ids, t] of [[0xff13,0.9],[20,1],[0,NaN],[0,-0.1],[0,1.1]])
+    assert.equal(skinTag(ids,t),0)
+})
+
+test('bot and shadow contacts follow the same two-bone motion as the mesh', () => {
+  const v = new Float32Array(6000)
+  const words = new Uint32Array(v.buffer)
+  const skin = new Float32Array(1240)
+  for (const i of [0,5,10,12,17,22]) skin[i] = 1
+  skin[3] = 4
+  skin[15] = 8
+  skin[7] = skin[19] = -12
+  skin[23] = 4
+  skin.fill(0.25,240)
+  for (let j=0; j<6000; j+=6) {
+    v[j] = 2
+    words[j+5] = skinTag(0x100,0.25) | 1
+  }
+  const out = new Float32Array(8)
+  locateContacts([{vb:0,vertexEnd:24000,skinOffset:0}],v,out,skin,words)
+  assert.deepEqual([...out], [9,-12,3,1,0,0,0,0])
 })
