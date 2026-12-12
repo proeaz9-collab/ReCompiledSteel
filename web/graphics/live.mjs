@@ -184,9 +184,9 @@ export function stageMaterial(hash) {
 export function locateContacts(passes, vertices, out) {
   out.fill(0)
   let count = 0
-  for (const {vb,matrix} of passes) {
-    if (matrix - vb < 24000) continue
-    const start = vb / 4, end = matrix / 4
+  for (const {vb,matrix,vertexEnd = matrix} of passes) {
+    if (vertexEnd - vb < 24000) continue
+    const start = vb / 4, end = vertexEnd / 4
     let floor = -Infinity
     for (let j=start; j<end; j+=6) floor = Math.max(floor, vertices[j+1])
     if (floor < -16 || floor > -9) continue
@@ -205,6 +205,15 @@ export function locateContacts(passes, vertices, out) {
     out.set([x, -12, z, Math.max(0,1-Math.abs(floor+12)/4)], count*4)
     if (++count === 2) break
   }
+}
+
+// Use firstIndex, baseVertex and firstInstance to address a shared buffer.
+// Only the HUD needs to change vertex binding 0 during a frame.
+export function meshLayout(ib, indexBytes, vertices) {
+  const vb = Math.ceil((ib + indexBytes) / 24) * 24
+  const vertexEnd = vb + vertices * 24
+  const matrix = Math.ceil(vertexEnd / 112) * 112
+  return {vb, vertexEnd, matrix, end: matrix + 112}
 }
 
 // Test the whole mesh against each clip plane. One common separating
@@ -416,6 +425,12 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
   let buffer
   let frame
   let closed = false
+  let blocked = 0, empty = 0, polls = 0
+  let queueTotal = 0, completions = 0
+  function completed(at) {
+    queueTotal += performance.now() - at
+    completions++
+  }
   let presented = 0, lastCount = 0, lastTime = performance.now()
   const order = [0, 1, 2, 0, 2, 3]
   async function render(start) {
@@ -478,8 +493,8 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
         // Preserve strip restart and offset the original indices at draw time.
         let first = size, last = -1
         const ib = cursor
-        const vb = ib + start - indices
-        if (vb > storage.byteLength) continue
+        const indexBytes = start - indices
+        if (ib + indexBytes > storage.byteLength) continue
         for (let j = 0; j < indexCount; j++) {
           const index = view.getUint16(indices + j * 2)
           shorts[ib / 2 + j] = index
@@ -488,8 +503,7 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
           if (index > last) last = index
         }
         if (last < first || last >= size) continue
-        const matrix = vb + (last - first + 1) * 24
-        const end = matrix + 112
+        const {vb, vertexEnd, matrix, end} = meshLayout(ib, indexBytes, last - first + 1)
         if (end > storage.byteLength) continue
         const palette = view.getUint32(record + 48, true)
         const weighted = armor && palette && palette + 964 <= view.byteLength &&
@@ -516,8 +530,8 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
         if (!valid || (weighted && view.getUint32(palette + 960, true) !== view.getUint32(record + 52, true))) continue
         for (let j = 0; j < 28; j++) words[matrix / 4 + j] = view.getUint32(constants + j * 4, true)
         if (weighted) floats.set([1,0,0,0,0,1,0,0,0,0,1,0],matrix/4+16)
-        if (!armor && outsideCamera(floats, vb/4, matrix/4, matrix/4)) continue
-        batches.push({ armor, beam, scenery: !armor && !fallback && stageKind !== 4, group: fallback ? white.group : material(view, record, true), indexCount, vb, matrix, ib, baseVertex: -first })
+        if (!armor && outsideCamera(floats, vb/4, vertexEnd/4, matrix/4)) continue
+        batches.push({ armor, beam, scenery: !armor && !fallback && stageKind !== 4, group: fallback ? white.group : material(view, record, true), indexCount, vb, vertexEnd, matrix, ib, baseVertex: -first })
         if (armor) armorPasses.push(batches.at(-1))
         cursor = end
         meshes++
@@ -574,7 +588,11 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
       view: (target ?? context.getCurrentTexture()).createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1],
     }], depthStencilAttachment: { view: depth, depthClearValue: 1,
       depthLoadOp: 'clear', depthStoreOp: 'discard' } })
-    let activePipeline, activeGroup
+    if (cursor) {
+      pass.setVertexBuffer(1, geometry)
+      pass.setIndexBuffer(geometry, 'uint16')
+    }
+    let activePipeline, activeGroup, activeBuffer
     for (const batch of batches) {
       // A material pass may precede the color pass, sampling a stale
       // texture on the same robot stream. It must not write camera depth.
@@ -585,17 +603,19 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
       if (activePipeline !== nextPipeline) {
         pass.setPipeline(nextPipeline)
         activePipeline = nextPipeline
-        if (!batch.indexCount) pass.setVertexBuffer(0, buffer)
+        const source = batch.indexCount ? geometry : buffer
+        if (source !== activeBuffer) {
+          pass.setVertexBuffer(0, source)
+          activeBuffer = source
+        }
       }
       if (activeGroup !== batch.group) {
         pass.setBindGroup(0, batch.group)
         activeGroup = batch.group
       }
       if (batch.indexCount) {
-        pass.setVertexBuffer(0, geometry, batch.vb, batch.matrix - batch.vb)
-        pass.setVertexBuffer(1, geometry, batch.matrix, 112)
-        pass.setIndexBuffer(geometry, 'uint16', batch.ib, batch.indexCount * 2)
-        pass.drawIndexed(batch.indexCount, 1, 0, batch.baseVertex)
+        pass.drawIndexed(batch.indexCount, 1, batch.ib / 2,
+          batch.vb / 24 + batch.baseVertex, batch.matrix / 112)
       } else {
         pass.draw(batch.count, 1, batch.first)
       }
@@ -603,18 +623,20 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
     pass.end()
     if (readback) encoder.copyTextureToBuffer({ texture: target },
       { buffer: staging, bytesPerRow: width * 4 }, [width, height])
-    const cpuMs = Math.round(performance.now() - started)
     device.queue.submit([encoder.finish()])
+    const submitted = performance.now()
+    const cpuMs = Math.round(submitted - started)
     if (!readback) {
       // Do not let slow adapters accumulate stale frames and input latency.
       inFlight++
-      const done = () => { inFlight-- }
+      const done = () => { inFlight--; completed(submitted) }
       device.queue.onSubmittedWorkDone().then(done, done)
     } else {
       await staging.mapAsync(GPUMapMode.READ)
       if (closed) return
       context.putImageData(new ImageData(new Uint8ClampedArray(staging.getMappedRange()), width, height), 0, 0)
       staging.unmap()
+      completed(submitted)
     }
     while (allocated > 64 * 1024 * 1024) {
       const [key, item] = textures.entries().next().value
@@ -630,7 +652,11 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
     ++presented
     if (presented === 1 || now - lastTime >= 1000) {
       const rate = presented === 1 ? '…' : ((presented - lastCount) * 1000 / (now - lastTime)).toFixed(1)
-      status.textContent = `WebGPU · ${height}p · ${rate} FPS · кадр ${presented} · 3D ${meshes} · текстур ${textures.size} · CPU ${cpuMs} мс · ${software ? 'програмний рендеринг' : 'GPU'}`
+      const queue = completions ? Math.round(queueTotal / completions) + ' мс' : '…'
+      const percent = n => Math.round(n * 100 / Math.max(1, polls)) + '%'
+      status.textContent = `WebGPU · ${height}p · ${rate} FPS · CPU ${cpuMs} мс · ${software ? 'програмний рендеринг' : 'GPU'} · 3D ${meshes} · кадр ${presented} · текстур ${textures.size}\n` +
+        `Черга WebGPU ${queue} · Без кадру гри ${percent(empty)} · Черга повна ${percent(blocked)}`
+      polls = empty = blocked = queueTotal = completions = 0
       if (auto && presented > 1) {
         const fps = Number(rate)
         const visible = !document.hidden && now - lastTime < 2500
@@ -655,7 +681,10 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
   }
   async function tick() {
     try {
+      polls++
       const address = inFlight < 2 ? module._rs_take_frame() : 0
+      if (inFlight >= 2) blocked++
+      else if (!address) empty++
       if (address) await render(address)
       if (closed) return
       frame = requestAnimationFrame(tick)

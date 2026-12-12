@@ -1,6 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {outsideCamera, locateContacts, stageMaterial} from './live.mjs'
+import {meshLayout, outsideCamera, locateContacts, stageMaterial} from './live.mjs'
 
 test('only known spotlights and floor plates override the default BC3 material', () => {
   assert.equal(stageMaterial(3978339998964373524n), 3)
@@ -41,4 +41,28 @@ test('cull only if all vertices lie beyond one plane after world transform', () 
   assert.equal(outside(), true)
   v[45] = 0.5
   assert.equal(outside(), false)
+})
+
+test('shared GPU buffer offsets stay integral across mixed strip sizes', () => {
+  let cursor = 0
+  for (const count of [3,4,99,400,65535,9]) {
+    const bytes = 4 * Math.ceil(count / 2)
+    const {vb,vertexEnd,matrix,end} = meshLayout(cursor,bytes,count)
+    assert.equal(cursor % 4,0)
+    assert.equal(vb % 24,0)
+    assert.equal(matrix % 112,0)
+    assert.ok(vb >= cursor + bytes && vb < cursor + bytes + 24)
+    assert.equal(vertexEnd,vb + count*24)
+    assert.ok(matrix >= vertexEnd && matrix < vertexEnd + 112)
+    assert.equal(end,matrix + 112)
+    cursor = end
+  }
+})
+
+test('alignment padding never contributes to contact detection', () => {
+  const v = new Float32Array(6040)
+  for (let j=0; j<6000; j+=6) v[j+1] = -12
+  const out = new Float32Array(8)
+  locateContacts([{vb:0,vertexEnd:24000,matrix:24080}],v,out)
+  assert.equal(out[3],1)
 })

@@ -76,7 +76,7 @@ footer { padding:28px 0 }
 .player-head { margin-bottom:14px }
 .stage { aspect-ratio:16/9; display:grid; place-items:center; background:#050507 }
 .stage canvas { width:100%; height:auto }
-#screen-status { padding:10px 0 }
+#screen-status { padding:10px 0; white-space:pre-line; font-variant-numeric:tabular-nums }
 @media(max-width:720px) {
   .bar { min-height:58px }
   .brand { font-size:1rem; gap:6px }

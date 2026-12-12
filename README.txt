@@ -63,6 +63,12 @@ Auto ranges from 180p to 720p. Below 18 FPS at 360p it can drop to 180p.
 render resolution, not the resolution of the source textures.
 Frames submitted to WebGPU
 are counted separately from guest swap requests. Neither measures latency.
+Return to the launcher to see the counters under the canvas. CPU covers
+frame preparation through submission. Черга WebGPU measures time until
+the completion callback or readback, including browser scheduling.
+Без кадру гри counts the share of polls with no ready guest frame.
+Черга повна counts polls skipped because two frames were still in flight.
+These percentages describe polling attempts, not GPU utilization.
 If the canvas stays black, try adding ?readback to the launcher URL.
 This forces a slower copy through a 2D canvas. Keep the host tab visible.
 
