@@ -8,7 +8,11 @@ output_dir="${3:?Provide the output directory}"
 mkdir -p -- "$output_dir"
 sdk_lib="$sdk_dir/out/web-wasm32"
 
-"${EMXX:-em++}" -std=c++23 -O1 -sMEMORY64=0 -msimd128 -fexceptions -pthread \
+flags=(-O1)
+if [[ "${STEEL_BENCH_DISPATCH:-0}" == 1 ]]; then
+    flags=(-O3 -flto -sASYNCIFY_IGNORE_INDIRECT=1 -DSTEEL_BENCH_DISPATCH=1)
+fi
+"${EMXX:-em++}" -std=c++23 "${flags[@]}" -sMEMORY64=0 -msimd128 -fexceptions -pthread \
     -sPTHREAD_POOL_SIZE=2 -sPROXY_TO_PTHREAD=1 -sASYNCIFY=1 -sEXIT_RUNTIME=1 \
     -sALLOW_MEMORY_GROWTH=1 -sENVIRONMENT=node,web,worker \
     -sEXPORTED_RUNTIME_METHODS=FS \

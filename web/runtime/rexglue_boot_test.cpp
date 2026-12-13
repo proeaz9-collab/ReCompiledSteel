@@ -6,10 +6,12 @@
 #include <rex/system/function_dispatcher.h>
 #include <rex/system/thread_state.h>
 
+#include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <string_view>
+#include <thread>
 
 #include "rexglue_memory.h"
 
@@ -26,6 +28,26 @@ void UpdateWord(PPCContext& ctx, uint8_t* base) {
     const uint32_t address = ctx.r3.u32;
     REX_STORE_U32(address, REX_LOAD_U32(address) ^ kInput);
 }
+
+void NoOp(PPCContext&, uint8_t*) {}
+
+#ifdef STEEL_BENCH_DISPATCH
+bool BenchmarkDispatch(rex::runtime::FunctionDispatcher* dispatcher) {
+    for (int run = 0; run < 8; ++run) {
+        constexpr unsigned count = 2000000;
+        unsigned matches = 0;
+        auto start = std::chrono::steady_clock::now();
+        for (unsigned i = 0; i < count; ++i) {
+            matches += dispatcher->GetFunction(kEntry + 4 * (i % 64)) == UpdateWord;
+        }
+        auto elapsed = std::chrono::steady_clock::now() - start;
+        if (matches != count / 2) return false;
+        if (run) std::printf("Dispatch %.2f ns/lookup\n",
+                             std::chrono::duration<double, std::nano>(elapsed).count() / count);
+    }
+    return true;
+}
+#endif
 
 bool Run() {
     std::filesystem::create_directory("/game");
@@ -65,6 +87,33 @@ bool Run() {
     bytes[4097] = 0x78;
     if (dispatcher->Execute(&thread, kEntry, args, 1) != args[0] || bytes[4094] || bytes[4095] ||
         bytes[4096] || bytes[4097]) {
+        return false;
+    }
+    dispatcher->RegisterModule("test", kEntry, [](rex::runtime::IModuleRegistrar* registrar) {
+        for (unsigned i = 0; i < 64; ++i) {
+            registrar->SetFunction(kEntry + 4 * i, i & 1 ? NoOp : UpdateWord);
+        }
+    });
+#ifdef STEEL_BENCH_DISPATCH
+    if (!BenchmarkDispatch(dispatcher)) return false;
+#endif
+    if (dispatcher->GetFunction(kEntry) != UpdateWord ||
+        dispatcher->GetFunction(kEntry) != UpdateWord || dispatcher->GetFunction(kEntry + 1)) {
+        return false;
+    }
+    // Warm this thread, replace the binding from another worker, then
+    // verify both ordinary and dynamically allocated targets disappear.
+    bool rebound = false;
+    std::thread worker([&] { rebound = dispatcher->SetFunction(kEntry, NoOp); });
+    worker.join();
+    if (!rebound || dispatcher->GetFunction(kEntry) != NoOp ||
+        dispatcher->Execute(&thread, kEntry, args, 1) != args[0] || bytes[4094]) {
+        return false;
+    }
+    auto thunk = dispatcher->AllocateThunk(UpdateWord, kEntry);
+    if (!thunk || dispatcher->GetFunction(thunk) != UpdateWord ||
+        dispatcher->GetFunction(kEntry) != NoOp || !dispatcher->UnregisterModule("test") ||
+        dispatcher->GetFunction(kEntry) || dispatcher->GetFunction(thunk)) {
         return false;
     }
     memory->SystemHeapFree(address);

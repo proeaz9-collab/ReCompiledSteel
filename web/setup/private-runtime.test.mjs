@@ -184,7 +184,7 @@ test('pre-optimized archive selects the correct Wasm for each crowd setting', {
 })
 
 test('LTO uses source hooks and the same binary for both crowd settings', {
-  skip: !process.env.STEEL_LTO_ZIP && 'Requires a private SteelArena-2P-LTO.zip',
+  skip: !process.env.STEEL_LTO_ZIP && 'Requires a private 2P-PPC or 2P-LTO ZIP',
 }, async () => {
   const { verifyRuntime, openRuntime } = await privateLoader()
   const bytes = await readFile(process.env.STEEL_LTO_ZIP)
@@ -197,6 +197,7 @@ test('LTO uses source hooks and the same binary for both crowd settings', {
     const runtime = await openRuntime(verified, crowd)
     try {
       assert.equal(runtime.swapCounter, null)
+      assert.equal(runtime.ppc, verified.ppc)
       const wasm = await (await fetch(runtime.options.locateFile())).arrayBuffer()
       if (first) assert.deepEqual(new Uint8Array(wasm), first)
       else first = new Uint8Array(wasm)

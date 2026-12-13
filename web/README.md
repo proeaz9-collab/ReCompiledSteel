@@ -152,12 +152,20 @@ For the original `-O1` build, set `STEEL_GUEST_PROFILE=diagnostic`. Use
 source builds. They cannot change the compiler flags of an existing ZIP.
 
 Stock ReXGlue 0.10.0 output is adapted for paged Wasm memory in a temporary
-directory. Release builds also create a private `SteelArena-2P-LTO.zip`
+directory. Release builds also create a private `SteelArena-2P-PPC.zip`
 in the output directory and print its SHA-256. Only explicitly verified
 digests in `web/setup/private-runtime.mjs` can run through the public
 launcher. Local builds can run directly from their own output directory.
 Set `STEEL_LTO_ZIP` to the verified archive to run the loader regression
 test with `npm --prefix web test`. Never commit the archive or guest code.
+
+The paged web SDK caches 1,024 indirect PowerPC targets per thread. Each
+hit checks the exact guest address, dispatcher and registration generation.
+Rebuild the SDK with the current paged patch before linking the guest.
+Set `STEEL_BENCH_DISPATCH=1` when running `runtime/check-rexglue-boot.sh`
+to time seven rounds of two million lookups over 64 warmed addresses.
+Compare medians on the same machine. This isolates dispatch cost and
+does not measure whole-frame performance.
 
 Open http://127.0.0.1:8080 and select the base package and Title Update 3.
 The private Wasm module contains translated guest functions. Keep it outside
@@ -346,7 +354,7 @@ replay still requires automatic vertex layouts and render target mapping.
 
 The launcher prepares packages after file selection.
 Press **Play** to start the guest. Changing a file discards the prepared data.
-Pages also requires a verified private SteelArena-2P-LTO.zip, SteelArena-2P-O3.zip or ReCompiled-Steel-2P.zip (or the previous single-controller ReCompiled-Steel-Play-Lobby.zip) for Play.
+Pages also requires a verified private SteelArena-2P-PPC.zip, SteelArena-2P-LTO.zip, SteelArena-2P-O3.zip or ReCompiled-Steel-2P.zip (or the previous single-controller ReCompiled-Steel-Play-Lobby.zip) for Play.
 The loader pins its SHA-256 before extracting any modules, keeps the archive in memory
 and launches the workers from local blob URLs. Never upload this ZIP to Pages.
 Select the diagnostic checkbox to test packages and WebGPU without a guest archive.

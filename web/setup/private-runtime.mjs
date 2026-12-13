@@ -2,7 +2,9 @@
 // package, an arbitrary user archive, or a manifest supplied by the archive.
 const optimized2P = 'aa7d86b9b29c37068d48232cc0ca3695fabc92bdf3c7c9aa02ce29b20aee53e7'
 const lto2P = '5865fb7562f9a18f09b23ea4f6bab5293ba439995749ec537dacf9d6a4d7c30b'
+const ppc2P = '41a966c1e55503cc2fd90e65c5f501deb9a94d042627f660624b07de8cb4aedf'
 const privateArchives = new Set([
+  ppc2P,
   lto2P,
   optimized2P,
   'c16ff530c1daf0491b028a9bb75909befee5ed2321e0fc8d8bbc239e3e00c226',
@@ -10,17 +12,18 @@ const privateArchives = new Set([
 ])
 
 async function verifyRuntime(file) {
-  const invalid = new Error('Вибери оригінальний ZIP 2P, 2P-O3, 2P-LTO або Play-Lobby без перепакування.')
+  const invalid = new Error('Вибери оригінальний ZIP 2P-PPC, 2P, 2P-O3, 2P-LTO або Play-Lobby без перепакування.')
   if (!file || file.size > 16 * 1024 * 1024) throw invalid
   const bytes = await file.arrayBuffer()
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))
   const hash = Array.from(digest, b => b.toString(16).padStart(2, '0')).join('')
   if (!privateArchives.has(hash)) throw invalid
   // Use the exact bytes verified above even if the file on disk changes.
-  return { archive: new Blob([bytes]), optimized: hash === optimized2P, lto: hash === lto2P }
+  const ppc = hash === ppc2P
+  return { archive: new Blob([bytes]), optimized: hash === optimized2P, lto: hash === lto2P || ppc, ppc }
 }
 
-async function openRuntime({ archive, optimized, lto }, crowd) {
+async function openRuntime({ archive, optimized, lto, ppc }, crowd) {
   const { ZipReader, BlobReader, BlobWriter } = await import('./zip.mjs')
   const zip = new ZipReader(new BlobReader(archive), { useWebWorkers: false })
   const urls = []
@@ -60,7 +63,7 @@ async function openRuntime({ archive, optimized, lto }, crowd) {
       ['createDecoder()', 'createDecoder({ locateFile: () => ' + JSON.stringify(texture) + ' })'],
     ])
     return {
-      guest, release, optimized, lto, swapCounter: (optimized || binary !== original) ? swapCounter2P : null,
+      guest, release, optimized, lto, ppc, swapCounter: (optimized || binary !== original) ? swapCounter2P : null,
       loader,
       options: { mainScriptUrlOrBlob: guest, locateFile: () => url(binary) },
     }

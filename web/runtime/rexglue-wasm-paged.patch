@@ -154,9 +154,59 @@ diff --git a/src/system/CMakeLists.txt b/src/system/CMakeLists.txt
  add_library(rex::runtime ALIAS rexruntime)
  add_library(rex::system ALIAS rexruntime)
 diff --git a/src/system/function_dispatcher.cpp b/src/system/function_dispatcher.cpp
+index bd43109..d2340b9 100644
 --- a/src/system/function_dispatcher.cpp
 +++ b/src/system/function_dispatcher.cpp
-@@ -79,7 +79,7 @@
+@@ -23,10 +23,34 @@
+ #include <rex/system/function_dispatcher.h>
+ #include <rex/system/thread_state.h>
+
++#if defined(REXGLUE_WEB_GUEST_MEMORY)
++#include <atomic>
++#endif
++
+ namespace rex::runtime {
+
+ namespace {
+
++#if defined(REXGLUE_WEB_GUEST_MEMORY)
++// Only cache resolved targets. A miss always goes through dispatch_mutex_.
++// Writers advance the generation under that same lock, so a reader cannot
++// publish an old target with the new generation. Never store host pointers
++// in the guest address space.
++struct DispatchEntry {
++  uint64_t generation;
++  const FunctionDispatcher* owner;
++  uint32_t address;
++  PPCFunc* target;
++};
++constexpr size_t kDispatchSlots = 1024;
++thread_local DispatchEntry dispatch_cache[kDispatchSlots]{};
++std::atomic<uint64_t> dispatch_generation{1};
++
++void InvalidateDispatchCache() {
++  dispatch_generation.fetch_add(1, std::memory_order_release);
++}
++#endif
++
+ FunctionDispatcher* GetBoundFunctionDispatcher() {
+   Runtime* runtime = Runtime::instance();
+   return runtime ? runtime->function_dispatcher() : nullptr;
+@@ -55,7 +79,12 @@ PPCFunc* ResolveIndirectFunction(uint32_t guest_address) {
+ FunctionDispatcher::FunctionDispatcher(rex::memory::Memory* memory, ExportResolver* export_resolver)
+     : memory_(memory), export_resolver_(export_resolver) {}
+
+-FunctionDispatcher::~FunctionDispatcher() = default;
++FunctionDispatcher::~FunctionDispatcher() {
++#if defined(REXGLUE_WEB_GUEST_MEMORY)
++  // The next runtime may reuse this dispatcher address.
++  InvalidateDispatchCache();
++#endif
++}
+
+ bool FunctionDispatcher::Execute(ThreadState* thread_state, uint32_t address) {
+   SCOPE_profile_cpu_f("cpu");
+@@ -79,7 +108,7 @@ bool FunctionDispatcher::Execute(ThreadState* thread_state, uint32_t address) {
    uint64_t previous_lr = ctx->lr;
    ctx->lr = 0xBCBCBCBC;
 
@@ -165,6 +215,50 @@ diff --git a/src/system/function_dispatcher.cpp b/src/system/function_dispatcher
 
    ctx->lr = previous_lr;
    ctx->r1.u64 += 64 + 112;
+@@ -259,6 +288,10 @@ bool FunctionDispatcher::SetFunction(uint32_t guest_address, ::PPCFunc* func) {
+   }
+
+   function_table_[guest_address] = func;
++#if defined(REXGLUE_WEB_GUEST_MEMORY)
++  // Also covers rollback if the memory table rejects this binding.
++  InvalidateDispatchCache();
++#endif
+
+   if (!memory_->SetFunction(guest_address, func)) {
+     REXLOG_ERROR("SetFunction: dispatcher / Memory module-table state out of sync at {:08X}",
+@@ -274,9 +307,21 @@ bool FunctionDispatcher::SetFunction(uint32_t guest_address, ::PPCFunc* func) {
+ }
+
+ ::PPCFunc* FunctionDispatcher::GetFunction(uint32_t guest_address) {
++#if defined(REXGLUE_WEB_GUEST_MEMORY)
++  auto& slot = dispatch_cache[((guest_address >> 2) ^ (guest_address >> 12)) & (kDispatchSlots - 1)];
++  if (slot.generation == dispatch_generation.load(std::memory_order_acquire) &&
++      slot.owner == this && slot.address == guest_address) {
++    return slot.target;
++  }
++#endif
+   std::lock_guard<std::recursive_mutex> lock(dispatch_mutex_);
+   auto it = function_table_.find(guest_address);
+   if (it != function_table_.end()) {
++#if defined(REXGLUE_WEB_GUEST_MEMORY)
++    if (it->second) {
++      slot = {dispatch_generation.load(std::memory_order_acquire), this, guest_address, it->second};
++    }
++#endif
+     return it->second;
+   }
+   return nullptr;
+@@ -393,6 +438,10 @@ std::optional<std::pair<uint32_t, uint32_t>> FunctionDispatcher::UnregisterModul
+   }
+
+   module_addresses_.erase(it);
++#if defined(REXGLUE_WEB_GUEST_MEMORY)
++  // Includes the module's dynamically allocated thunks.
++  InvalidateDispatchCache();
++#endif
+
+   return cleared_range;
+ }
 diff --git a/src/system/xmemory.cpp b/src/system/xmemory.cpp
 index 76cc877..860fc0b 100644
 --- a/src/system/xmemory.cpp
