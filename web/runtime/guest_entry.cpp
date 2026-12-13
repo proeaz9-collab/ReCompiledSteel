@@ -130,11 +130,11 @@ namespace { std::atomic<unsigned> swaps{0}; }
 extern "C" EMSCRIPTEN_KEEPALIVE uintptr_t rs_swap_counter() {
     return reinterpret_cast<uintptr_t>(&swaps);
 }
-void PublishGuestFrame();
+bool PublishGuestFrame();
 void RealSteelSwapHook() {
-    PublishGuestFrame();
+    const bool published = PublishGuestFrame();
     const auto count = ++swaps;
-    emscripten_futex_wake(&swaps, 1);
+    if (published) emscripten_futex_wake(&swaps, 1);
     if (count == 1 || count % 120 == 0) {
         std::printf("Guest VdSwap %u\n", count);
     }

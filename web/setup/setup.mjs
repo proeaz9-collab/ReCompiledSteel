@@ -89,7 +89,7 @@ document.querySelector('#clear-extras').onclick = () => {
 let verifiedRuntime
 function configurePlayer() {
   document.querySelector('#screen-title').textContent = 'Керування'
-  screen.querySelector('span').textContent = 'Wasm32 · v31'
+  screen.querySelector('span').textContent = 'Wasm32 · v32'
   screen.querySelector('.stage').classList.add('live')
   canvas.setAttribute('aria-label', 'Кадр гри')
   if (!screen.classList.contains('expanded')) openScreen.textContent = 'На весь екран'
@@ -136,7 +136,7 @@ async function startGuest(files) {
   crowd.disabled = true
   const runtime = verifiedRuntime ? await openRuntime(verifiedRuntime, crowd.checked) : null
   verifiedRuntime = undefined
-  if (runtime?.optimized) screen.querySelector('span').textContent = 'Wasm32 · v31 · O3'
+  if (runtime?.optimized) screen.querySelector('span').textContent = 'Wasm32 · v32 · O3'
   if (runtime) window.addEventListener('pagehide', event => {
     if (!event.persisted) runtime.release()
   })
@@ -181,7 +181,8 @@ async function startGuest(files) {
   if (!stopped) {
     module._rs_set_crowd?.(crowd.checked ? 1 : 0)
     const swapCounter = module._rs_swap_counter?.() ?? runtime?.swapCounter
-    if (runtime?.lto) screen.querySelector('span').textContent = runtime.ppc ? 'Wasm32 · v31 · PPC' : 'Wasm32 · v31 · LTO'
+    if (runtime?.lto) screen.querySelector('span').textContent = runtime.direct ? 'Wasm32 · v32 · PPC32' :
+      runtime.ppc ? 'Wasm32 · v32 · PPC' : 'Wasm32 · v32 · LTO'
     const second = module._rs_update_pad2
     const opponent = second ? createOpponent(second) : null
     detach = attachController({ _rs_update_pad: module._rs_update_pad, onDevice }, screen)

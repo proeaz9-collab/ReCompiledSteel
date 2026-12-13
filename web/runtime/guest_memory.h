@@ -54,6 +54,23 @@ public:
             value = BigEndian(raw);
             return true;
         }
+        return LoadSplit(address, value);
+    }
+
+    template <typename T>
+    bool Store(uint32_t address, T value) {
+        static_assert(Supported<T>());
+        if (auto* data = CachedBytes(address, sizeof(T))) {
+            const T raw = BigEndian(value);
+            std::memcpy(data, &raw, sizeof(T));
+            return true;
+        }
+        return StoreSplit(address, value);
+    }
+
+private:
+    template <typename T>
+    [[gnu::noinline]] bool LoadSplit(uint32_t address, T& value) const {
         if (!Fits(address, sizeof(T))) return false;
         std::shared_lock lock(mutex_);
         T result = 0;
@@ -67,13 +84,7 @@ public:
     }
 
     template <typename T>
-    bool Store(uint32_t address, T value) {
-        static_assert(Supported<T>());
-        if (auto* data = CachedBytes(address, sizeof(T))) {
-            const T raw = BigEndian(value);
-            std::memcpy(data, &raw, sizeof(T));
-            return true;
-        }
+    [[gnu::noinline]] bool StoreSplit(uint32_t address, T value) {
         if (!Fits(address, sizeof(T))) return false;
         std::shared_lock lock(mutex_);
         std::array<uint8_t*, sizeof(T)> bytes;
@@ -87,7 +98,6 @@ public:
         return true;
     }
 
-private:
     static constexpr unsigned kPageBits = 12;
     static constexpr uint32_t kPageSize = 1u << kPageBits;
     static constexpr uint32_t kPageMask = kPageSize - 1;
@@ -116,18 +126,35 @@ private:
         uint32_t number = 0;
         std::shared_ptr<uint8_t> data;
     };
+    struct Window {
+        uint64_t generation = 0;
+        const GuestMemory* owner = nullptr;
+        uint32_t start = 0, length = 0;
+        std::shared_ptr<uint8_t> bytes;
+    };
+    // Every alias boundary is aligned to 16 MiB. Clip the pinned range
+    // to that segment so subtraction never crosses an alias or wraps.
     uint8_t* CachedBytes(uint32_t address, unsigned size) const {
+        static thread_local std::array<Window, 256> windows{};
+        auto& window = windows[address >> 24];
+        const uint32_t offset = address - window.start;
+        if (offset < window.length && size <= window.length - offset &&
+            window.owner == this && window.generation == generation_.load(std::memory_order_acquire))
+            return window.bytes.get() + offset;
+        return LookupPage(window, address, size);
+    }
+    [[gnu::noinline]] uint8_t* LookupPage(Window& window, uint32_t address, unsigned size) const {
         if (size > PageRemaining(address)) return nullptr;
         static thread_local std::array<CachedPage, 512> pages{};
         const auto number = address >> kPageBits;
         auto& page = pages[number % pages.size()];
         if (page.owner != this || page.number != number ||
             page.generation != generation_.load(std::memory_order_acquire)) {
-            if (!FillCache(page, number)) return nullptr;
+            if (!FillCache(window, page, number)) return nullptr;
         }
         return page.data.get() + (address & kPageMask);
     }
-    bool FillCache(CachedPage& page, uint32_t number) const;
+    bool FillCache(Window& window, CachedPage& page, uint32_t number) const;
 
     static constexpr bool Fits(uint32_t address, uint64_t size) {
         return size <= (uint64_t{1} << 32) - address;

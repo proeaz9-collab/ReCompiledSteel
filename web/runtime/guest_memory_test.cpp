@@ -100,5 +100,25 @@ int main() {
     assert(memory.Load(0xA0010010u, byte) && byte == 0);
     assert(memory.Load(0xA0010FFFu, half) && half == 0);
     assert(!memory.MapContiguous(0x7FFFF000u, 0x2000));
+    // Warm a contiguous window and cross both page and window boundaries.
+    constexpr uint32_t start = 0x83FFE000u;
+    assert(memory.MapContiguous(start, 0x4000));
+    assert(memory.Load(start, byte));
+    for (uint32_t offset : {0xFFDu, 0x1FFDu, 0x2FFDu}) {
+        assert(memory.Store<uint64_t>(start + offset, 0x1122334455667788ull));
+        assert(memory.Load(start + offset + 0x10000000u, word));
+        assert(word == 0x1122334455667788ull);
+    }
+    assert(memory.Store<uint8_t>(start + 0x3FFF, 42));
+    assert(!memory.Store<uint32_t>(start + 0x3FFF, 0x11111111));
+    assert(memory.Load(start + 0x3FFF, byte) && byte == 42);
+    realsteel::web::GuestMemory other;
+    assert(other.MapContiguous(start, 0x4000));
+    assert(other.Load(start + 0x3FFF, byte) && !byte);
+    assert(memory.Load(start + 0x3FFF, byte) && byte == 42);
+    assert(memory.UnmapContiguous(start, 0x4000));
+    assert(!memory.Load(start + 0x10000FFD, word));
+    assert(memory.MapContiguous(start, 0x4000));
+    assert(memory.Load(start + 0x3FFF, byte) && !byte);
     std::puts("WASM guest memory smoke test passed");
 }

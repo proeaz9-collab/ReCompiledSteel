@@ -33,13 +33,22 @@ GuestMemory::Block* GuestMemory::FindBlock(uint32_t page_number) const {
     return table ? (*table)[page_number & kTableMask] : nullptr;
 }
 
-bool GuestMemory::FillCache(CachedPage& page, uint32_t number) const {
+bool GuestMemory::FillCache(Window& window, CachedPage& page, uint32_t number) const {
     std::shared_lock lock(mutex_);
     const auto address = Canonical(number << kPageBits);
     const auto* block = FindBlock(address >> kPageBits);
     if (!block) return false;
     const auto offset = address - (block->first_page << kPageBits);
-    page = {generation_.load(std::memory_order_acquire), this, number,
+    const auto generation = generation_.load(std::memory_order_acquire);
+    if (block->page_count > 1) {
+        const uint32_t guest = number << kPageBits;
+        const auto before = std::min(offset, guest & 0xFFFFFFu);
+        const auto after = std::min(block->page_count * kPageSize - offset,
+                                    0x1000000u - (guest & 0xFFFFFFu));
+        window = {generation, this, guest - before, before + after,
+                  std::shared_ptr<uint8_t>(block->bytes, block->bytes.get() + (offset - before))};
+    }
+    page = {generation, this, number,
             std::shared_ptr<uint8_t>(block->bytes, block->bytes.get() + offset)};
     return true;
 }

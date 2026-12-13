@@ -147,17 +147,30 @@ python3 /tmp/steel-local/serve.py
 The private build defaults to `STEEL_GUEST_PROFILE=release`. It compiles
 the generated C++ and the guest hooks with `-O3 -flto` and passes the same
 flags at link time. Prebuilt SDK and FFmpeg archives keep their own flags.
-For the original `-O1` build, set `STEEL_GUEST_PROFILE=diagnostic`. Use
+The TU3 release executes on pthreads without Asyncify. The diagnostic
+profile keeps Asyncify for SDK fiber switching. Use
+`STEEL_GUEST_PROFILE=diagnostic` for the original `-O1` profile and
 `JOBS=1` on machines with little memory. These settings apply only to
 source builds. They cannot change the compiler flags of an existing ZIP.
 
 Stock ReXGlue 0.10.0 output is adapted for paged Wasm memory in a temporary
-directory. Release builds also create a private `SteelArena-2P-PPC.zip`
+directory. Release builds also create a private `SteelArena-2P-PPC32.zip`
 in the output directory and print its SHA-256. Only explicitly verified
 digests in `web/setup/private-runtime.mjs` can run through the public
 launcher. Local builds can run directly from their own output directory.
 Set `STEEL_LTO_ZIP` to the verified archive to run the loader regression
 test with `npm --prefix web test`. Never commit the archive or guest code.
+
+In PPC32, each worker pins contiguous backing within a 16 MiB segment.
+A hit checks the allocation bounds, memory owner and mapping generation.
+Other accesses retain the page lookup and split-access fallback. Rebuild
+both the SDK and all guest objects when changing the memory header.
+
+The renderer consumes one complete snapshot at a time. The producer
+publishes it with a release store and can reuse the slot after the consumer
+swaps it out. HUD draws send four corners, scale and color per instance.
+The GPU emits six vertices per quad and clips small rigid strips on
+hardware adapters.
 
 The paged web SDK caches 1,024 indirect PowerPC targets per thread. Each
 hit checks the exact guest address, dispatcher and registration generation.
@@ -354,7 +367,7 @@ replay still requires automatic vertex layouts and render target mapping.
 
 The launcher prepares packages after file selection.
 Press **Play** to start the guest. Changing a file discards the prepared data.
-Pages also requires a verified private SteelArena-2P-PPC.zip, SteelArena-2P-LTO.zip, SteelArena-2P-O3.zip or ReCompiled-Steel-2P.zip (or the previous single-controller ReCompiled-Steel-Play-Lobby.zip) for Play.
+Pages also requires a verified private SteelArena-2P-PPC32.zip, SteelArena-2P-PPC.zip, SteelArena-2P-LTO.zip, SteelArena-2P-O3.zip or ReCompiled-Steel-2P.zip (or the previous single-controller ReCompiled-Steel-Play-Lobby.zip) for Play.
 The loader pins its SHA-256 before extracting any modules, keeps the archive in memory
 and launches the workers from local blob URLs. Never upload this ZIP to Pages.
 Select the diagnostic checkbox to test packages and WebGPU without a guest archive.
@@ -397,3 +410,17 @@ two standard gamepads, or a shared keyboard.
 | P2 | I J K L | P / Backspace | V B N M | U O | Y H |
 
 This mode runs in one browser. It does not use the lobby transport.
+
+### Guest memory microbenchmark
+
+From `web/` with Emscripten active, run
+
+```sh
+em++ -std=c++23 -O3 -flto -pthread -fexceptions -sALLOW_MEMORY_GROWTH=1 \
+  runtime/guest_memory.cpp runtime/guest_memory_bench.cpp -o /tmp/steel-memory.js
+node /tmp/steel-memory.js
+```
+
+Compare the medians for each working set using the same machine and Node
+version. The benchmark discards the first iteration and checks the sum of
+three million loads per run. Frame rate includes many other costs.

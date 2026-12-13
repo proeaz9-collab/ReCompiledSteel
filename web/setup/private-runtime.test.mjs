@@ -184,7 +184,7 @@ test('pre-optimized archive selects the correct Wasm for each crowd setting', {
 })
 
 test('LTO uses source hooks and the same binary for both crowd settings', {
-  skip: !process.env.STEEL_LTO_ZIP && 'Requires a private 2P-PPC or 2P-LTO ZIP',
+  skip: !process.env.STEEL_LTO_ZIP && 'Requires a private 2P-PPC32, 2P-PPC or 2P-LTO ZIP',
 }, async () => {
   const { verifyRuntime, openRuntime } = await privateLoader()
   const bytes = await readFile(process.env.STEEL_LTO_ZIP)
@@ -198,10 +198,12 @@ test('LTO uses source hooks and the same binary for both crowd settings', {
     try {
       assert.equal(runtime.swapCounter, null)
       assert.equal(runtime.ppc, verified.ppc)
+      assert.equal(runtime.direct, verified.direct)
       const wasm = await (await fetch(runtime.options.locateFile())).arrayBuffer()
       if (first) assert.deepEqual(new Uint8Array(wasm), first)
       else first = new Uint8Array(wasm)
       const glue = await (await fetch(runtime.guest)).text()
+      if (verified.direct) assert.doesNotMatch(glue, /Asyncify\.instrumentWasmExports/)
       for (const name of ['_rs_swap_counter', '_rs_set_crowd', '_rs_update_pad2'])
         assert.ok(glue.includes(name), name)
       assert.equal(WebAssembly.validate(wasm), true)

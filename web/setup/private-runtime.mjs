@@ -3,7 +3,9 @@
 const optimized2P = 'aa7d86b9b29c37068d48232cc0ca3695fabc92bdf3c7c9aa02ce29b20aee53e7'
 const lto2P = '5865fb7562f9a18f09b23ea4f6bab5293ba439995749ec537dacf9d6a4d7c30b'
 const ppc2P = '41a966c1e55503cc2fd90e65c5f501deb9a94d042627f660624b07de8cb4aedf'
+const direct2P = 'e44059d76aff81b77c4443a2e397c17a1e5f9866097417383219638192a5c3f0'
 const privateArchives = new Set([
+  direct2P,
   ppc2P,
   lto2P,
   optimized2P,
@@ -12,18 +14,19 @@ const privateArchives = new Set([
 ])
 
 async function verifyRuntime(file) {
-  const invalid = new Error('Вибери оригінальний ZIP 2P-PPC, 2P, 2P-O3, 2P-LTO або Play-Lobby без перепакування.')
+  const invalid = new Error('Вибери оригінальний ZIP 2P-PPC32, 2P-PPC, 2P, 2P-O3, 2P-LTO або Play-Lobby без перепакування.')
   if (!file || file.size > 16 * 1024 * 1024) throw invalid
   const bytes = await file.arrayBuffer()
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))
   const hash = Array.from(digest, b => b.toString(16).padStart(2, '0')).join('')
   if (!privateArchives.has(hash)) throw invalid
   // Use the exact bytes verified above even if the file on disk changes.
-  const ppc = hash === ppc2P
-  return { archive: new Blob([bytes]), optimized: hash === optimized2P, lto: hash === lto2P || ppc, ppc }
+  const direct = hash === direct2P
+  const ppc = direct || hash === ppc2P
+  return { archive: new Blob([bytes]), optimized: hash === optimized2P, lto: hash === lto2P || ppc, ppc, direct }
 }
 
-async function openRuntime({ archive, optimized, lto, ppc }, crowd) {
+async function openRuntime({ archive, optimized, lto, ppc, direct }, crowd) {
   const { ZipReader, BlobReader, BlobWriter } = await import('./zip.mjs')
   const zip = new ZipReader(new BlobReader(archive), { useWebWorkers: false })
   const urls = []
@@ -63,7 +66,7 @@ async function openRuntime({ archive, optimized, lto, ppc }, crowd) {
       ['createDecoder()', 'createDecoder({ locateFile: () => ' + JSON.stringify(texture) + ' })'],
     ])
     return {
-      guest, release, optimized, lto, ppc, swapCounter: (optimized || binary !== original) ? swapCounter2P : null,
+      guest, release, optimized, lto, ppc, direct, swapCounter: (optimized || binary !== original) ? swapCounter2P : null,
       loader,
       options: { mainScriptUrlOrBlob: guest, locateFile: () => url(binary) },
     }

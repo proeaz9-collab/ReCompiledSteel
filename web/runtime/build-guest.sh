@@ -15,6 +15,12 @@ if [[ "$output" == "$root" || "$output" == "$root/"* ]]; then
     echo "Choose an output directory outside the repository for game-specific Wasm." >&2
     exit 1
 fi
+# This title runs on pthreads and does not import SwitchToFiber. Keep the
+# general SDK and diagnostic build capable of unwinding fiber switches.
+async_flags=(-sASYNCIFY=1 -sASYNCIFY_IGNORE_INDIRECT=1)
+if [[ "${STEEL_GUEST_PROFILE:-release}" == release ]]; then
+    async_flags=(-sASYNCIFY=0)
+fi
 sdk_lib="$sdk/out/web-wasm32"
 web="$runtime/../setup"
 "$web/build.sh" "$output"
@@ -40,7 +46,7 @@ printf '%s\0' "$generated"/*.cpp | xargs -0 -n1 -P "${JOBS:-4}" bash -c '
     "${EMXX:-em++}" "$@" -c -o "$dir/$(basename "$source_file").o"
 ' _ "$objects" "${flags[@]}"
 "${EMXX:-em++}" "${flags[@]}" -g2 -sSTACK_SIZE=2097152 -sDEFAULT_PTHREAD_STACK_SIZE=2097152 \
-    -sPTHREAD_POOL_SIZE=12 -sPROXY_TO_PTHREAD=1 -sASYNCIFY=1 -sASYNCIFY_IGNORE_INDIRECT=1 \
+    -sPTHREAD_POOL_SIZE=12 -sPROXY_TO_PTHREAD=1 "${async_flags[@]}" \
     -sEXIT_RUNTIME=1 -sALLOW_MEMORY_GROWTH=1 -sENVIRONMENT=web,worker \
     -sEXPORTED_RUNTIME_METHODS=FS,HEAPU8 -sMODULARIZE=1 -sEXPORT_ES6=1 \
     "$src/realsteel_gpu.cpp" "$src/realsteel_perf.cpp" "$runtime/guest_entry.cpp" "$runtime/live_draw.cpp" "$objects/"*.o \
@@ -52,5 +58,9 @@ cp -- "$objects/decoder/"{load-texture.mjs,texture_decoder.mjs,texture_decoder.w
 printf 'export const includesRuntime = true\nexport const includesGuest = true\n' > "$output/runtime-config.mjs"
 bash "$web/bundle-lobby.sh" "$output"
 if [[ "${STEEL_GUEST_PROFILE:-release}" == release ]]; then
+    if grep -q 'emscripten_fiber_swap' "$output/guest.mjs"; then
+        echo "Guest requires fiber switching. Use STEEL_GUEST_PROFILE=diagnostic." >&2
+        exit 1
+    fi
     python3 "$runtime/package-guest.py" "$output"
 fi

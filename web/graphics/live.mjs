@@ -26,9 +26,16 @@ fn contact(p: vec3f, foot: vec4f) -> f32 {
   let halfSize = max(vec2u(1u), textureDimensions(image, 0) / 2u);
   return textureSampleLevel(image, linearSampler, pos.xy / vec2f(halfSize), 0.0);
 }
-@vertex fn vertex(@location(0) xy: vec2f, @location(1) uv: vec2f,
-                  @location(2) color: vec4f) -> Vertex {
-  return Vertex(vec4f(xy.x - 1.0, 1.0 - xy.y, 0.0, 1.0), uv, color, vec3f(0.0));
+// One instance carries the four distinct guest corners and shared constants.
+// Keep both triangles in the original order including non-rectangular quads.
+@vertex fn vertex(@builtin(vertex_index) id: u32,
+                  @location(0) a: vec4f, @location(1) b: vec4f,
+                  @location(2) c: vec4f, @location(3) d: vec4f,
+                  @location(4) scale: vec2f, @location(5) color: vec4f) -> Vertex {
+  let corners = array<vec4f, 6>(a, b, c, a, c, d);
+  let corner = corners[id];
+  let xy = corner.xy * scale;
+  return Vertex(vec4f(xy.x - 1.0, 1.0 - xy.y, 0.0, 1.0), corner.zw, color, vec3f(0.0));
 }
 struct Transform {
   p0: vec4f, p1: vec4f, p2: vec4f, p3: vec4f,
@@ -343,6 +350,32 @@ export function packStrips(batches, words, shorts, indices, transforms) {
   return {commands, draws, vertexBytes:vertex*24, indexBytes:4*Math.ceil(count/2), slots}
 }
 
+const hudFloats = 22
+export function packHud(view, record, size, stride, out, offset) {
+  const scaleX = view.getFloat32(record + 48, true)
+  const scaleY = view.getFloat32(record + 52, true)
+  const red = view.getFloat32(record + 64, true)
+  const green = view.getFloat32(record + 68, true)
+  const blue = view.getFloat32(record + 72, true)
+  const alpha = view.getFloat32(record + 76, true)
+  let src = record + 80
+  for (let quad = 0; quad < size; quad += 4) {
+    for (let i = 0; i < 4; i++, src += stride) {
+      out[offset++] = view.getFloat32(src)
+      out[offset++] = view.getFloat32(src + 4)
+      out[offset++] = stride === 20 ? view.getFloat32(src + 12) : 0
+      out[offset++] = stride === 20 ? view.getFloat32(src + 16) : 0
+    }
+    out[offset++] = scaleX
+    out[offset++] = scaleY
+    out[offset++] = red
+    out[offset++] = green
+    out[offset++] = blue
+    out[offset++] = alpha
+  }
+  return offset
+}
+
 export function waitingOnGame(polls, empty, blocked, queueTotal, completions, cpuMs) {
   return !blocked && empty > polls * 0.6 &&
     completions > 0 && queueTotal / completions < 10 && cpuMs < 20
@@ -457,10 +490,10 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
     layout,
     depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'always' },
     vertex: { module: program, entryPoint: 'vertex', buffers: [{
-      arrayStride: 32, attributes: [
-        { shaderLocation: 0, offset: 0, format: 'float32x2' },
-        { shaderLocation: 1, offset: 8, format: 'float32x2' },
-        { shaderLocation: 2, offset: 16, format: 'float32x4' },
+      arrayStride: hudFloats * 4, stepMode: 'instance', attributes: [
+        ...[0, 1, 2, 3].map(i => ({ shaderLocation: i, offset: i * 16, format: 'float32x4' })),
+        { shaderLocation: 4, offset: 64, format: 'float32x2' },
+        { shaderLocation: 5, offset: 72, format: 'float32x4' },
       ],
     }] },
     fragment: { module: program, entryPoint: 'fragment', targets: [{ format, blend: {
@@ -587,7 +620,6 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
     completions++
   }
   let presented = 0, lastCount = 0, lastTime = performance.now()
-  const order = [0, 1, 2, 0, 2, 3]
   async function render(start) {
     const started = performance.now()
     const count = module._rs_draw_count()
@@ -694,7 +726,11 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
         if (!valid || (weighted && view.getUint32(palette + 960, true) !== view.getUint32(record + 52, true))) continue
         for (let j = 0; j < 28; j++) words[matrix / 4 + j] = view.getUint32(constants + j * 4, true)
         skinUsed = skinEnd
-        if (!armor && outsideCamera(floats, vb/4, vertexEnd/4, matrix/4)) continue
+        // Small rigid strips already fit in one KiB. Let WebGPU clip them
+        // instead of doing their world and projection transforms twice.
+        // Keep CPU rejection for software devices and larger uploads.
+        const gpuClip = !software && end - ib <= 1024
+        if (!armor && !gpuClip && outsideCamera(floats, vb/4, vertexEnd/4, matrix/4)) continue
         batches.push({ armor, beam, skinOffset, scenery: !armor && !fallback && stageKind !== 4, group: fallback ? white.group : material(view, record, true), indexCount, vb, vertexEnd, matrix, ib, baseVertex: -first })
         if (armor) armorPasses.push(batches.at(-1))
         cursor = end
@@ -705,34 +741,19 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
           Math.abs(scaleY * 720 - 2) > 0.01) continue
       if (stride === 20 && opponent) opponent.hud(view.getUint32(record+16,true), view, data)
       const group = stride === 12 ? white.group : material(view, record)
-      const red = view.getFloat32(record + 64, true)
-      const green = view.getFloat32(record + 68, true)
-      const blue = view.getFloat32(record + 72, true)
-      const alpha = view.getFloat32(record + 76, true)
-      const required = used + size * 12
+      if (size % 4) continue
+      const required = used + (size / 4) * hudFloats
       if (required > vertices.length) {
         const larger = new Float32Array(Math.max(required, vertices.length * 2))
         larger.set(vertices)
         vertices = larger
       }
-      const first = used / 8
-      for (let quad = 0; quad < size; quad += 4) {
-        for (const index of order) {
-          const offset = data + (quad + index) * stride
-          vertices[used++] = view.getFloat32(offset) * scaleX
-          vertices[used++] = view.getFloat32(offset + 4) * scaleY
-          vertices[used++] = stride === 20 ? view.getFloat32(offset + 12) : 0
-          vertices[used++] = stride === 20 ? view.getFloat32(offset + 16) : 0
-          vertices[used++] = red
-          vertices[used++] = green
-          vertices[used++] = blue
-          vertices[used++] = alpha
-        }
-      }
+      const first = used / hudFloats
+      used = packHud(view, record, size, stride, vertices, used)
       // Only adjacent HUD draws can merge without changing transparency order.
       const previous = batches.at(-1)
-      if (previous?.group === group && previous.first !== undefined) previous.count += used / 8 - first
-      else batches.push({ group, first, count: used / 8 - first })
+      if (previous?.group === group && previous.first !== undefined) previous.count += used / hudFloats - first
+      else batches.push({ group, first, count: used / hudFloats - first })
     }
     if (!used && !cursor) return
     if (cursor) {
@@ -788,7 +809,7 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
       if (batch.indexCount) {
         pass.drawIndexed(batch.indexCount, 1, batch.firstIndex, batch.baseVertex)
       } else {
-        pass.draw(batch.count, 1, batch.first)
+        pass.draw(6, batch.count, 0, batch.first)
       }
     }
     pass.end()

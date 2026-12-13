@@ -42,6 +42,10 @@ std::mutex frame_mutex;
 std::vector<Draw> draws;
 GuestMemory* memory = nullptr;
 Frame latest, reading, building;
+// Guest producers serialize on frame_mutex. The single browser consumer
+// owns latest only while ready is true. Returning ownership also publishes
+// the new reading slot for the producer's read-only texture comparisons.
+std::atomic<bool> ready{false};
 
 // Match the native texture capture's pitch and macro-tile padding. Copy
 // each bound surface once per frame, while guest allocations are live.
@@ -70,7 +74,7 @@ unsigned snapshotTexture(const Draw& draw) {
     const unsigned limit = (draw.indices ? 32 : 48) * 1024 * 1024;
     if (bytes + building.texture_bytes > limit || bytes > 0x20000000 - phys) return 0;
     const uint32_t address = 0xA0000000u | phys;
-    // reading stays immutable under frame_mutex. Check every byte so reuse
+    // reading stays immutable while ready is false. Check every byte so reuse
     // also works for HUD atlases rewritten at the same guest address.
     for (const auto& previous : reading.textures) {
         if (previous.fetch != f || previous.size != bytes) continue;
@@ -97,14 +101,14 @@ extern "C" EMSCRIPTEN_KEEPALIVE void rs_set_crowd(int enabled) {
     crowd.store(enabled != 0, std::memory_order_relaxed);
 }
 
-void PublishGuestFrame() {
+bool PublishGuestFrame() {
     const double started = emscripten_get_now();
     std::lock_guard lock(frame_mutex);
     // When the browser is busy presenting a previous frame, avoid making
     // another large copy of the same textures on every guest swap.
-    if (latest.count) {
+    if (ready.load(std::memory_order_acquire)) {
         draws.clear();
-        return;
+        return false;
     }
     building.words.clear();
     building.count = 0;
@@ -112,7 +116,7 @@ void PublishGuestFrame() {
     building.palettes.clear();
     building.texture_bytes = 0;
     unsigned meshBytes = 0;
-    std::vector<uint8_t> strip;
+    static std::vector<uint8_t> strip;  // Reuse capacity under frame_mutex.
     for (auto& draw : draws) {
         const auto start = building.words.size();
         unsigned first = 0, count = draw.count;
@@ -165,9 +169,11 @@ void PublishGuestFrame() {
         ++building.count;
     }
     draws.clear();
-    if (building.count)
-        building.words[15] = std::bit_cast<uint32_t>(float(emscripten_get_now() - started));
+    if (!building.count) return false;
+    building.words[15] = std::bit_cast<uint32_t>(float(emscripten_get_now() - started));
     std::swap(building, latest);
+    ready.store(true, std::memory_order_release);
+    return true;
 }
 
 extern "C" REX_FUNC(sub_82256C10) {
@@ -189,10 +195,9 @@ extern "C" REX_FUNC(sub_82256C10) {
 
 // Reading owns this storage until the browser requests another frame.
 extern "C" EMSCRIPTEN_KEEPALIVE const uint32_t* rs_take_frame() {
-    std::unique_lock lock(frame_mutex, std::try_to_lock);
-    if (!lock || !latest.count) return nullptr;
+    if (!ready.load(std::memory_order_acquire)) return nullptr;
     std::swap(reading, latest);
-    latest.count = 0;
+    ready.store(false, std::memory_order_release);
     return reading.words.data();
 }
 extern "C" EMSCRIPTEN_KEEPALIVE unsigned rs_draw_count() { return reading.count; }
