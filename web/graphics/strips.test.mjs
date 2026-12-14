@@ -52,3 +52,17 @@ test('do not merge across HUD, material, beam or 16-bit strip limits', () => {
   assert.equal(commands[1].baseVertex,65534)
   assert.equal(indices[5],0)
 })
+
+test('opaque floor, armor and cutout scenery keep distinct pipelines with one binding', () => {
+  const {mesh, pack, batches} = snapshot()
+  for (const kind of ['floor','floor','armor','scenery','scenery','floor']) {
+    mesh(1)
+    const batch = batches.at(-1)
+    batch.floor = kind === 'floor'
+    batch.scenery = kind === 'scenery'
+  }
+  const {commands, draws} = pack()
+  assert.equal(draws, 4)
+  assert.deepEqual(commands.map(({floor, scenery, indexCount}) => [floor, scenery, indexCount]),
+    [[true,false,11], [false,false,5], [false,true,11], [true,false,5]])
+})

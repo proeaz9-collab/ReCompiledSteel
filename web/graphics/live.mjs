@@ -96,34 +96,34 @@ struct Transform {
   }
   return Vertex(clip, uv.yx, vec4f(light, gloss, f32(material), dot(p3.xyz,p3.xyz)), world.xyz);
 }
-@fragment fn surface(v: Vertex) -> @location(0) vec4f {
+// Keep opaque pipelines free of discard. The depth test can reject hidden
+// fragments before evaluating the lighting and sampling the glow atlas.
+@fragment fn armor(v: Vertex) -> @location(0) vec4f {
   let texel = textureSampleBias(image, linearSampler, v.uv, select(0.0, -1.0, v.color.z == 1.0));
-  let plane = cross(dpdx(v.world), dpdy(v.world));
-  let face = plane * inverseSqrt(max(1e-15, dot(plane,plane)));
-  // The robot's BC3 atlas stores a material channel in alpha. Alpha
-  // testing is still needed for the chain-link fence and other cutouts.
-  if (v.color.z > 0.5 && v.color.z < 2.5) {
-    let base = select(texel.rgb, vec3f(0.43,0.45,0.49), v.color.z > 1.5);
-    // Separate emission from reflected light. Mesh UVs already include
-    // the Xbox half-float component swap. Keep the mask in that space.
-    let uv = v.uv;
-    let mask = textureSampleLevel(glowMap, linearSampler, uv, 0.0);
-    let atom = mask.a >= 0.5;
-    let cyan = vec3f(0.09,1.0,0.89);
-    let redLight = select(vec3f(1.0,0.15,0.045),cyan,atom);
-    let halo = max(0.0, mask.a * 2.0 - 1.01);
-    let power = mask.rgb * mask.rgb;
-    let emission = redLight * power.r + vec3f(1.0,0.64,0.09) * power.g +
-                   vec3f(0.26,0.54,1.0) * power.b;
-    let specular = v.color.y * (0.18 + 0.52 * texel.a);
-    let steel = max(vec3f(0.0), base * 1.23 - 0.047);
-    let logo = select(0.0, smoothstep(0.13,0.34,base.r - base.g), atom);
-    let metal = mix(base, steel, select(0.0,1.0,atom)) * (v.color.x * 1.10 + 0.05)
-                + specular * select(1.0,1.55,atom);
-    return vec4f(metal * (1.0 - logo) + cyan * logo * 1.3 + emission * select(0.89,1.34,atom) + cyan * halo * 0.96, 1.0);
-  }
-  let floorPlate = v.color.z > 3.5;
-  if (!floorPlate && texel.a < 0.38) { discard; }
+  let base = select(texel.rgb, vec3f(0.43,0.45,0.49), v.color.z > 1.5);
+  // Separate emission from reflected light. Mesh UVs already include
+  // the Xbox half-float component swap. Keep the mask in that space.
+  let uv = v.uv;
+  let mask = textureSampleLevel(glowMap, linearSampler, uv, 0.0);
+  let atom = mask.a >= 0.5;
+  let cyan = vec3f(0.09,1.0,0.89);
+  let redLight = select(vec3f(1.0,0.15,0.045),cyan,atom);
+  let halo = max(0.0, mask.a * 2.0 - 1.01);
+  let power = mask.rgb * mask.rgb;
+  let emission = redLight * power.r + vec3f(1.0,0.64,0.09) * power.g +
+                 vec3f(0.26,0.54,1.0) * power.b;
+  let specular = v.color.y * (0.18 + 0.52 * texel.a);
+  let steel = max(vec3f(0.0), base * 1.23 - 0.047);
+  let logo = select(0.0, smoothstep(0.13,0.34,base.r - base.g), atom);
+  let metal = mix(base, steel, select(0.0,1.0,atom)) * (v.color.x * 1.10 + 0.05)
+              + specular * select(1.0,1.55,atom);
+  return vec4f(metal * (1.0 - logo) + cyan * logo * 1.3 + emission * select(0.89,1.34,atom) + cyan * halo * 0.96, 1.0);
+}
+fn faceNormal(world: vec3f) -> vec3f {
+  let plane = cross(dpdx(world), dpdy(world));
+  return plane * inverseSqrt(max(1e-15, dot(plane,plane)));
+}
+fn shadeArena(v: Vertex, texel: vec4f, floorPlate: bool, face: vec3f) -> vec4f {
   if (v.color.w < 0.01) { return vec4f(texel.rgb,1.0); }
   // Shading is in world coordinates. Derivatives also work for the
   // unlit scenery declaration, where no vertex normal is available.
@@ -148,7 +148,18 @@ struct Transform {
                    surfaceColor * 1.32 + sheen, floorPlate);
   return vec4f(mix(lit * (1.0 - shadow), sky, 0.55*fog), 1.0);
 }
-// At low resolutions use interpolated world height for distant scenery.
+@fragment fn floorSurface(v: Vertex) -> @location(0) vec4f {
+  let texel = textureSample(image, linearSampler, v.uv);
+  let face = faceNormal(v.world);
+  return shadeArena(v, texel, true, face);
+}
+@fragment fn surface(v: Vertex) -> @location(0) vec4f {
+  let texel = textureSample(image, linearSampler, v.uv);
+  let face = faceNormal(v.world);
+  if (texel.a < 0.38) { discard; }
+  return shadeArena(v, texel, false, face);
+}
+// The low-resolution and performance paths use interpolated scenery height.
 // Fighters and floor plates keep the original surface and contact shadows.
 @fragment fn scenery(v: Vertex) -> @location(0) vec4f {
   let texel = textureSample(image, linearSampler, v.uv);
@@ -318,8 +329,8 @@ export function packStrips(batches, words, shorts, indices, transforms) {
     }
     const n = (batch.vertexEnd - batch.vb) / 24
     if (!run || run.group !== batch.group || run.beam !== batch.beam ||
-        run.scenery !== batch.scenery || vertex + n - run.baseVertex > 65535) {
-      run = {group:batch.group, beam:batch.beam, scenery:batch.scenery,
+        run.floor !== batch.floor || run.scenery !== batch.scenery || vertex + n - run.baseVertex > 65535) {
+      run = {group:batch.group, beam:batch.beam, floor:batch.floor, scenery:batch.scenery,
         firstIndex:count, baseVertex:vertex, indexCount:0}
       commands.push(run)
       draws++
@@ -412,7 +423,7 @@ export function frameWake(signal, retry) {
   }
 }
 
-export async function attachLiveRenderer(module, canvas, status, onFrame, loader = './load-texture.mjs', height = 720, lights = null, opponent = null, swapCounter = null) {
+export async function attachLiveRenderer(module, canvas, status, onFrame, loader = './load-texture.mjs', height = 720, lights = null, opponent = null, swapCounter = null, performanceMode = false) {
   const { createTextureDecoder } = await import(loader)
   const adapter = await navigator.gpu?.requestAdapter()
   if (!adapter) throw new Error('WebGPU недоступний')
@@ -469,15 +480,21 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
         { shaderLocation: 10, offset: 20, format: 'uint32' },
       ] },
     ] },
-    fragment: { module: program, entryPoint: 'surface', targets: [{ format }] },
     primitive: { topology: 'triangle-strip', stripIndexFormat: 'uint16' },
     depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less-equal' },
   }
-  const meshPipeline = await device.createRenderPipelineAsync(meshDescriptor)
-  const sceneryPipeline = await device.createRenderPipelineAsync({
+  const makeMeshPipeline = entryPoint => device.createRenderPipelineAsync({
     ...meshDescriptor,
-    fragment: { module: program, entryPoint: 'scenery', targets: [{ format }] },
+    fragment: { module: program, entryPoint, targets: [{ format }] },
   })
+  // Fixed resolutions only need one arena pipeline. Auto can change
+  // the lighting path at runtime without stalling to compile shaders.
+  const [armorPipeline, floorPipeline, meshPipeline, sceneryPipeline] = await Promise.all([
+    makeMeshPipeline('armor'),
+    makeMeshPipeline('floorSurface'),
+    !performanceMode && (auto || height > 360) ? makeMeshPipeline('surface') : null,
+    performanceMode || auto || height <= 360 ? makeMeshPipeline('scenery') : null,
+  ])
   const beamPipeline = await device.createRenderPipelineAsync({
     ...meshDescriptor,
     depthStencil: { ...meshDescriptor.depthStencil, depthWriteEnabled: false },
@@ -529,7 +546,7 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
       previous = next
     }
   }
-  const wrap = device.createSampler({ mipmapFilter: 'linear', minFilter: 'linear', magFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat' })
+  const wrap = device.createSampler({ mipmapFilter: performanceMode ? 'nearest' : 'linear', minFilter: 'linear', magFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat' })
   const textures = new Map()
   let allocated = 0
   const contacts = new Float32Array(8)
@@ -731,7 +748,11 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
         // Keep CPU rejection for software devices and larger uploads.
         const gpuClip = !software && end - ib <= 1024
         if (!armor && !gpuClip && outsideCamera(floats, vb/4, vertexEnd/4, matrix/4)) continue
-        batches.push({ armor, beam, skinOffset, scenery: !armor && !fallback && stageKind !== 4, group: fallback ? white.group : material(view, record, true), indexCount, vb, vertexEnd, matrix, ib, baseVertex: -first })
+        batches.push({
+          armor, beam, skinOffset, floor: kind === 4, scenery: kind === 0,
+          group: fallback ? white.group : material(view, record, true),
+          indexCount, vb, vertexEnd, matrix, ib, baseVertex: -first,
+        })
         if (armor) armorPasses.push(batches.at(-1))
         cursor = end
         meshes++
@@ -789,10 +810,12 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
     }], depthStencilAttachment: { view: depth, depthClearValue: 1,
       depthLoadOp: 'clear', depthStoreOp: 'discard' } })
     if (indexBytes) pass.setIndexBuffer(geometry, 'uint16', vertexBytes, indexBytes)
+    const arenaPipeline = performanceMode || height <= 360 ? sceneryPipeline : meshPipeline
     let activePipeline, activeGroup, activeBuffer
     for (const batch of commands) {
-      const nextPipeline = batch.beam ? beamPipeline :
-        batch.scenery && height <= 360 ? sceneryPipeline : batch.indexCount ? meshPipeline : pipeline
+      const nextPipeline = !batch.indexCount ? pipeline :
+        batch.beam ? beamPipeline : batch.scenery ? arenaPipeline :
+        batch.floor ? floorPipeline : armorPipeline
       if (activePipeline !== nextPipeline) {
         pass.setPipeline(nextPipeline)
         activePipeline = nextPipeline
@@ -849,7 +872,7 @@ export async function attachLiveRenderer(module, canvas, status, onFrame, loader
       const swaps = signal ? Atomics.load(signal, 0) : 0
       const guestRate = ((swaps - previousSwap) >>> 0) * 1000 / Math.max(1, now - lastTime)
       previousSwap = swaps
-      status.textContent = `WebGPU · ${height}p · ${rate} FPS · CPU ${cpuMs} мс · ${software ? 'програмний рендеринг' : 'GPU'} · 3D ${meshes} → ${draws} · кадр ${presented} · текстур ${textures.size}\n` +
+      status.textContent = `WebGPU · ${height}p · ${rate} FPS${performanceMode ? ' · Швидкий режим' : ''} · CPU ${cpuMs} мс · ${software ? 'програмний рендеринг' : 'GPU'} · 3D ${meshes} → ${draws} · кадр ${presented} · текстур ${textures.size}\n` +
         `Знімок Wasm ${captureMs.toFixed(1)} мс · Черга WebGPU ${queue} · Порожніх опитувань ${percent(empty)} · Черга повна ${percent(blocked)}` +
         (signal && presented > 1 ? ` · VdSwap/с ${guestRate.toFixed(1)} · Ранніх кадрів ${early}` : '')
       early = 0

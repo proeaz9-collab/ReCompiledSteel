@@ -185,14 +185,19 @@ The private Wasm module contains translated guest functions. Keep it outside
 the repository and Pages. The browser mounts the extracted files in memory,
 runs the guest entry point and reports swap calls and controller polls.
 The GPU service handles guest synchronization. The live WebGPU path
-renders screen-space quads and indexed triangle strips at 1280×720 by default.
-Select 960×540 or 640×360 before Play to reduce fill and readback costs.
-The guest coordinate space and touch mappings stay unchanged.
-The initial 3D path reads stream zero (28 or 32 bytes per vertex), 16-bit
-indices, c54–57 and c74–76 from the guest, and uses a simple textured
-shader with a depth attachment. The title screen, arena and menus are
-visible. Skinned meshes, lighting, transparent effects and multiple render
-targets still require work. The status shows browser frames submitted per
+renders screen-space quads and indexed triangle strips. Auto adjusts the
+resolution from 180p to 720p. A fixed preset locks it for the session.
+Opaque armor and floor shaders allow early depth rejection. Scenery
+retains the alpha test for fences and other cutouts.
+
+Enable **Графіка → Швидкий режим** before starting to simplify background
+lighting and sample one mip level per texture lookup. This retains bilinear
+filtering within that level, robot lighting, floor contact shadows and
+the selected resolution policy. The default keeps trilinear filtering
+and detailed arena lighting above 360p. Both paths use the existing PPC32
+ZIP. No replacement runtime is required for the v33 launcher.
+
+The guest coordinate space and touch mappings stay unchanged. The status shows browser frames submitted per
 second. Guest swap requests are counted separately. For software adapters that fail to
 present a WebGPU canvas, open http://127.0.0.1:8080/?readback to copy
 the offscreen WebGPU result through a 2D canvas. Stop the session with the stop button.

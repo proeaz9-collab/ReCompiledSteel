@@ -3,6 +3,11 @@ import { attachLiveRenderer } from './live.mjs'
 import { makeTestTexture } from './fixture.mjs'
 
 export async function checkLiveFrame() {
+  await checkMode(false)
+  await checkMode(true)
+}
+
+async function checkMode(performanceMode) {
   const heap = new Uint8Array(8192)
   const view = new DataView(heap.buffer)
   const texture = makeTestTexture()
@@ -83,7 +88,7 @@ export async function checkLiveFrame() {
   const close = await attachLiveRenderer({
     HEAPU8: heap, _rs_draw_count: () => 7,
     _rs_take_frame() { if (pending) { pending = false; return 16 } return 0 },
-  }, canvas, status)
+  }, canvas, status, undefined, undefined, 720, null, null, null, performanceMode)
   try {
     for (let i = 0; i < 200 && !status.textContent; i++) await new Promise(r => setTimeout(r, 25))
     if (!status.textContent.includes('3D 5 → 2 ·')) throw new Error('Live strips failed. ' + status.textContent)
