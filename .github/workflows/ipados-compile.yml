@@ -19,10 +19,14 @@ concurrency:
 
 jobs:
   arm64:
-    runs-on: macos-15
+    runs-on: macos-26-intel
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
+      - name: Verify Metal recovery after repeated device loss
+        run: |
+          c++ -std=c++23 -O2 tools/replayer/tests/metal_recovery_test.cpp -o "$RUNNER_TEMP/metal-recovery-test"
+          "$RUNNER_TEMP/metal-recovery-test"
       - name: Verify Xenos depth texture decoding
         run: |
           c++ -std=c++23 -O2 -Itools/replayer tools/replayer/texture_decode.cpp \

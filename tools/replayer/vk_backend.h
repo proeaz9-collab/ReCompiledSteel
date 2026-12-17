@@ -261,7 +261,7 @@ class Renderer {
   void SetDumpPassesDir(const std::string& dir);
   // Settings that may change while running; call between frames from the
   // thread that calls Render. A new internal resolution drops every render
-  // target, texture and resolve target (rebuilt on demand at the next frame).
+  // target and resolve target. Metal keeps resolution-independent textures.
   void SetLiveOptions(uint32_t internal_width, uint32_t internal_height,
                       bool present_stretch, float output_gamma, bool no_dof);
   // Picture shape (RenderOptions::picture_aspect), and the window's own

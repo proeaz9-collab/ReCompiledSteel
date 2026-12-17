@@ -1,4 +1,5 @@
 #include "realsteel_native_present.h"
+#include "realsteel_metal_recovery.h"
 
 #include "realsteel_gpu_driver.h"
 #include "realsteel_overlay.h"
@@ -559,7 +560,7 @@ void WorkerMain() {
   Handoff in;
   std::vector<uint8_t>& bytes = in.bytes;
   uint64_t last_seq = 0;
-  bool metal_recovery_attempted = false;
+  MetalRecovery recovery;
   bool restore_overlay = false;
   while (!g_failed.load()) {
     {
@@ -654,6 +655,11 @@ void WorkerMain() {
     InternalResolution(internal_w, internal_h);
     const float aspect = PictureAspect(renderer->WindowAspect());
     ShapeInternalResolution(aspect, internal_w, internal_h);
+    if (options.metal_layer) {
+      const auto selected = recovery.Select({internal_w, internal_h});
+      internal_w = selected.w;
+      internal_h = selected.h;
+    }
     renderer->SetPictureAspect(aspect);
     g_picture_aspect.store(aspect);
     renderer->SetAspectMask2D(REXCVAR_GET(realsteel_native_aspect_mask_2d));
@@ -681,7 +687,7 @@ void WorkerMain() {
     renderer->SetLiveOptions(
         internal_w, internal_h, REXCVAR_GET(realsteel_native_stretch),
         static_cast<float>(REXCVAR_GET(realsteel_native_gamma)),
-        metal_recovery_attempted || !REXCVAR_GET(realsteel_native_dof));
+        options.no_depth_resolves || !REXCVAR_GET(realsteel_native_dof));
     {
       // Frames over the last ~half second (2026-10-12: a running average of
       // 1/frame time reads high whenever frame times vary - 61-62 at a true
@@ -806,12 +812,16 @@ void WorkerMain() {
     if (dump_this) renderer->SetDumpPassesDir(std::string());
     if (!rendered) {
       const bool stopped = !renderer->WindowOpen();
-      if (options.metal_layer && renderer->DeviceLost() && !metal_recovery_attempted &&
-          !g_failed.load()) {
-        metal_recovery_attempted = true;
+      if (options.metal_layer && renderer->DeviceLost() && !g_failed.load() &&
+          recovery.Recover({internal_w, internal_h})) {
+        const auto retry = recovery.Select({internal_w, internal_h});
+        options.internal_width = retry.w;
+        options.internal_height = retry.h;
+        options.picture_aspect = aspect;
         options.no_depth_resolves = true;
         options.no_dof = true;
-        REXLOG_WARN("[native-present] rebuilding the lost Metal device with depth copies disabled");
+        REXLOG_WARN("[native-present] Metal recovery {} after {}x{}, retry {}x{} without depth copies",
+                    recovery.attempts, internal_w, internal_h, retry.w, retry.h);
         renderer.reset();
         renderer = std::make_unique<rs::vk::Renderer>();
         if (renderer->Init(options)) {
@@ -831,6 +841,7 @@ void WorkerMain() {
       }
       continue;
     }
+    if (options.metal_layer) recovery.Submitted({internal_w, internal_h});
     ++frames;
     if (dump_every > 0 && frames % uint64_t(dump_every) == 0) {
       std::error_code ec;

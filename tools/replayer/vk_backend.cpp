@@ -1070,6 +1070,7 @@ void Backend::DestroyMultisample(RtEntry& rt) {
 }
 
 void Backend::DestroyRt(RtEntry& rt) {
+  if (ao_bound_view_ == rt.depth_view) ao_bound_view_ = VK_NULL_HANDLE;
   if (rt.color_view) vkDestroyImageView(device_, rt.color_view, nullptr);
   if (rt.depth_view) vkDestroyImageView(device_, rt.depth_view, nullptr);
   if (rt.ms_color_view) vkDestroyImageView(device_, rt.ms_color_view, nullptr);
@@ -2279,12 +2280,12 @@ uint32_t Backend::UploadDecoded(uint32_t phys, const DecodedTexture& full, bool 
 
   VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
   barrier.srcStageMask = VK_PIPELINE_STAGE_2_NONE;
-  barrier.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+  barrier.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_BLIT_BIT;
   barrier.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
   barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
   barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
   barrier.image = image;
-  barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, tex.layers};
+  barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, mip_levels, 0, tex.layers};
   VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
   dep.imageMemoryBarrierCount = 1;
   dep.pImageMemoryBarriers = &barrier;
@@ -3021,9 +3022,26 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
     out_w_ = pending_w_;
     out_h_ = pending_h_;
   }
-  const bool heap_reset = rescale || texture_reload_ || texture_count_ + 320 > kMaxTextures ||
+  const bool heap_reset = (rescale && !options_.metal_layer) || texture_reload_ ||
+                          texture_count_ + 320 > kMaxTextures ||
                           cube_count_ + 16 > kMaxCubeTextures;
   texture_reload_ = false;
+  if (rescale && !heap_reset) {
+    // vkDeviceWaitIdle above drained both slots. Only resolve images depend
+    // on SW/SH. Keep streamed textures, cube maps and their descriptor IDs.
+    // Retired slots become white until the normal capacity reset reclaims them.
+    std::printf("[vk] Metal resize: retiring %zu resolves, keeping guest textures\n",
+                resolve_dsts_.size());
+    for (const auto& [phys, dst] : resolve_dsts_) {
+      if (!dst.image) continue;
+      auto it = texture_indices_.find(phys);
+      if (it != texture_indices_.end() && it->second == dst.heap_index) {
+        texture_indices_.erase(it);
+      }
+      retired_images_.push_back({dst.image, dst.memory, dst.view, dst.heap_index});
+    }
+    resolve_dsts_.clear();
+  }
   if (heap_reset && !ResetTextureHeap()) return false;
   if (!retired_images_.empty() && !WaitFlight()) return false;
   if (!heap_reset) DestroyRetired(options_.metal_layer != nullptr);
@@ -4829,7 +4847,7 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
     VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
     barrier.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
     barrier.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
-    barrier.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+    barrier.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_BLIT_BIT;
     barrier.dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
     barrier.oldLayout = last_draw_rt->layout;
     barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
