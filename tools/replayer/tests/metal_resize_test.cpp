@@ -77,5 +77,29 @@ int main() {
   resume.set_value();
   if (!pending.get() || !reached || !blocked || rgba.empty() || rgba[2] < 250) return 9;
   std::puts("Submission paused and resumed");
+
+  // Compare exactly the same 1440p frame with full and reduced tile areas.
+  // An inset red clear must not touch the blue background outside its bounds.
+  renderer.SetLiveOptions(2560, 1440, false, 1.0f, false);
+  frame.commands.insert(frame.commands.end(), {{33, 0, 32, 144}, {52, 0, 32, 176},
+                                                {53, 0, 16, 208}});
+  frame.command_blob.resize(224);
+  frame.command_blob[163] = 64;
+  frame.command_blob[167] = 64;
+  frame.command_blob[171] = 160;
+  frame.command_blob[175] = 90;
+  frame.command_blob[203] = 0x3F;
+  frame.command_blob[204] = frame.command_blob[205] = 255;
+  frame.resolves.push_back({8, 1, 0x40000, {0, 6, 159 | (89 << 13)}});
+  renderer.SetMetalTileCulling(false);
+  std::vector<uint8_t> reference;
+  if (!renderer.Render(frame, reference) || reference.size() != 1280 * 720 * 4) return 10;
+  renderer.DrawListOnce();
+  if (!renderer.Render(frame, reference)) return 11;
+  renderer.SetMetalTileCulling(true);
+  renderer.DrawListOnce();
+  if (!renderer.Render(frame, rgba) || rgba != reference) return 12;
+  if (rgba[2] != 255 || rgba[4 * (100 * 1280 + 100)] != 255) return 13;
+  std::puts("1440p full and reduced render areas match");
   std::puts("Repeated passes and back-to-back depth copies completed");
 }

@@ -126,6 +126,8 @@ REXCVAR_DEFINE_BOOL(realsteel_native_stretch, false, "Real Steel",
 REXCVAR_DEFINE_BOOL(realsteel_native_prerotate, true, "Real Steel",
                     "Android: draw the picture turned to the screen panel's own "
                     "orientation (off: let Android turn it)");
+REXCVAR_DEFINE_BOOL(realsteel_metal_tiles, true, "Real Steel",
+                    "Limit Metal attachment work to active viewports");
 REXCVAR_DEFINE_BOOL(realsteel_metal_ui, true, "Real Steel",
                     "Use screen-space state for iPad HUD sprites");
 REXCVAR_DEFINE_BOOL(realsteel_native_crowd, true, "Real Steel",
@@ -680,7 +682,10 @@ void WorkerMain() {
     renderer->SetAspectMask2D(REXCVAR_GET(realsteel_native_aspect_mask_2d));
     renderer->SetFullCapture(REXCVAR_GET(realsteel_capture_full));
     renderer->SetPrerotate(REXCVAR_GET(realsteel_native_prerotate));
-    if (options.metal_layer) renderer->SetMetalUI(REXCVAR_GET(realsteel_metal_ui));
+    if (options.metal_layer) {
+      renderer->SetMetalUI(REXCVAR_GET(realsteel_metal_ui));
+      renderer->SetMetalTileCulling(REXCVAR_GET(realsteel_metal_tiles));
+    }
     renderer->SetLowEnd(REXCVAR_GET(realsteel_native_crowd),
                         REXCVAR_GET(realsteel_native_texture_quality) == "half");
     renderer->SetAmbientOcclusion(float(REXCVAR_GET(realsteel_ambient_occlusion)));

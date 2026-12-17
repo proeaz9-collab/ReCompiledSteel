@@ -275,6 +275,7 @@ class Renderer {
   void SetQuality(bool msaa, uint32_t anisotropy, float sharpen);
   // Low-end settings (RenderOptions::no_crowd / half_textures); changing the
   // texture setting reloads the textures at the next frame.
+  void SetMetalTileCulling(bool enabled);
   void SetMetalUI(bool enabled);
   void SetLowEnd(bool crowd, bool half_textures);
   void ReloadTextures();  // every game texture is decoded again (texture pack on / off)

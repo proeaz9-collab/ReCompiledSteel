@@ -265,6 +265,8 @@ const std::vector<Setting>& Settings() {
        "normal speed and shows fewer frames, instead of running in slow motion. "
        "Some screens may flicker or miss an image."},
 #if defined(__APPLE__) && TARGET_OS_IOS
+      {"Graphics", "Metal tile optimization", "realsteel_metal_tiles", Kind::kToggle, "true",
+       "Skip unused edges of render targets. Switch off to compare performance or check for clipping."},
       {"Graphics", "HUD compatibility", "realsteel_metal_ui", Kind::kToggle, "true",
        "Keep interface sprites visible over the arena. Turn off to compare with original draw state."},
       {"Graphics", "Texture diagnostics", "", Kind::kAction, "Log next frame",

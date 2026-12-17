@@ -632,6 +632,7 @@ class Backend {
       camera_far_ = far_z;
     }
   }
+  void SetMetalTileCulling(bool enabled) { options_.full_render_area = !enabled; }
   void SetMetalUI(bool enabled) { options_.metal_ui = enabled; }
   void SetLowEnd(bool crowd, bool half_textures) {
     options_.no_crowd = !crowd;
@@ -3262,14 +3263,18 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
     vkCmdClearAttachments(cmd_, count, clears, 1, &rect);
   };
 
-  auto begin_pass = [&]() {
+  uint64_t attachment_pixels = 0, render_pixels = 0;
+  unsigned expanded_passes = 0;
+  auto begin_pass = [&](bool resume_same_target = false) {
     // EDRAM aliasing approximation: every full-frame-viewport pass renders
     // to the same physical region on hardware (scene, then UI on top of it)
     // even when bound through different D3D surface objects. Alias those to
     // one "main" attachment; small-viewport passes (shadows, bloom, motion
     // blur) get their own per-surface attachments.
     const bool full_frame = vp_w >= 1200 && vp_h >= 600 && vp_h <= kHeight;
-    cur_rt = GetRt(full_frame ? 0 : cur_key, vp_x + vp_w, vp_y + vp_h);
+    if (!resume_same_target) {
+      cur_rt = GetRt(full_frame ? 0 : cur_key, vp_x + vp_w, vp_y + vp_h);
+    }
     if (cur_rt == nullptr) return;
     // Dynamic rendering does not synchronize a previous pass's attachment
     // stores with these load/clear operations, even if the layout is unchanged.
@@ -3324,6 +3329,7 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
       cur_rt->frame_samples_frame = frame_counter_;
       cur_rt->frame_samples = pass_samples;
     }
+    const bool ms_initialized = cur_rt->ms_ready;
     bool use_ms = false;
     if (pass_samples > 1) {
       if (EnsureMultisample(cur_rt, pass_samples)) {
@@ -3372,7 +3378,10 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
         VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
     color_att.imageView = use_ms ? cur_rt->ms_color_view : cur_rt->color_view;
     color_att.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    color_att.loadOp = cur_rt->cleared_once ? VK_ATTACHMENT_LOAD_OP_LOAD
+    // A newly allocated MS image has no contents even if the single-sample
+    // image was initialized in an earlier frame.
+    const bool initialized = cur_rt->cleared_once && (!use_ms || ms_initialized);
+    color_att.loadOp = initialized ? VK_ATTACHMENT_LOAD_OP_LOAD
                                             : VK_ATTACHMENT_LOAD_OP_CLEAR;
     if (options_.trace) {
       std::printf("[trace] begin pass key=%08llX rt=%p %ux%u main=%d load=%s "
@@ -3380,7 +3389,7 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
                   static_cast<unsigned long long>(cur_key),
                   static_cast<void*>(cur_rt), cur_rt->width, cur_rt->height,
                   cur_rt == GetRt(0) ? 1 : 0,
-                  cur_rt->cleared_once ? "LOAD" : "CLEAR", pass_samples,
+                  initialized ? "LOAD" : "CLEAR", pass_samples,
                   pass_resumable ? 1 : 0, vp_w, vp_h);
     }
     color_att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
@@ -3401,7 +3410,7 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
     }
     // Depth: every SetRT gets fresh EDRAM depth on hardware; only mid-pass
     // resumes (after a resolve or snapshot copy) keep it.
-    depth_att.loadOp = (cur_rt->cleared_once && pass_resumable)
+    depth_att.loadOp = (initialized && pass_resumable)
                            ? VK_ATTACHMENT_LOAD_OP_LOAD
                            : VK_ATTACHMENT_LOAD_OP_CLEAR;
     depth_att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
@@ -3412,13 +3421,26 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
       const uint32_t need_h = std::min(cur_rt->height, (vp_y + vp_h + 31u) & ~31u);
       cur_rt->used_w = std::max(cur_rt->used_w, need_w);
       cur_rt->used_h = std::max(cur_rt->used_h, need_h);
-      // A later resolve can sample the whole attachment, even if the first
-      // draw only covers a corner. Keep Metal's tile load/store area stable
-      // as the viewport changes; the scissor still follows the guest.
-      const bool full_area = options_.full_render_area || options_.metal_layer != nullptr;
+      // Initialize the entire image once for later full-size resolves. After
+      // that, preserve padding outside the union of all previous viewports.
+      const bool full_area = options_.full_render_area || (options_.metal_layer && !initialized);
       pass_area_w = full_area ? cur_rt->width : cur_rt->used_w;
       pass_area_h = full_area ? cur_rt->height : cur_rt->used_h;
       rendering.renderArea = {{0, 0}, {SW(pass_area_w), SH(pass_area_h)}};
+    }
+    if (options_.metal_layer) {
+      attachment_pixels += uint64_t(SW(cur_rt->width)) * SH(cur_rt->height);
+      render_pixels += uint64_t(SW(pass_area_w)) * SH(pass_area_h);
+      // On tile GPUs a clear at pass start avoids reading the previous color.
+      // Partial clears must still preserve pixels outside the viewport.
+      if (pending_clear && !vp_x && !vp_y && vp_w >= pass_area_w && vp_h >= pass_area_h) {
+        if (pending_clear_flags & 0x0Fu) {
+          color_att.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+          color_att.clearValue.color = pending_clear_color;
+        }
+        if (pending_clear_flags & 0x30u) depth_att.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        pending_clear = false;
+      }
     }
     rendering.layerCount = 1;
     rendering.colorAttachmentCount = 1;
@@ -3490,6 +3512,22 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
       }
     }
     draws_in_pass = 0;
+  };
+
+  // A pass can start with a small viewport, then draw a larger HUD quad.
+  // Reopen on the same attachment before the first expanded draw/clear.
+  auto update_viewport = [&]() {
+    if (!rendering_active) return;
+    if (options_.metal_layer && !options_.full_render_area &&
+        (std::min(cur_rt->width, vp_x + vp_w) > pass_area_w ||
+         std::min(cur_rt->height, vp_y + vp_h) > pass_area_h)) {
+      end_pass();
+      pass_resumable = true;
+      ++expanded_passes;
+      begin_pass(true);
+    } else {
+      set_viewport();
+    }
   };
 
   // Draws sampling the front buffer see the previously presented frame
@@ -4419,7 +4457,7 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
       vp_y = d.vp_y;
       vp_w = d.vp_w;
       vp_h = d.vp_h;
-      if (rendering_active) set_viewport();
+      update_viewport();
     }
     // A full-frame draw belongs on the main attachment even when the pass
     // opened on a small-viewport draw (the UI pass often starts with one):
@@ -4720,7 +4758,7 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
             vp_y = y;
             vp_w = w;
             vp_h = h;
-            if (rendering_active) set_viewport();
+            update_viewport();
           }
         }
         break;
@@ -4742,7 +4780,7 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
             vp_y = y;
             vp_w = w;
             vp_h = h;
-            if (rendering_active) set_viewport();
+            update_viewport();
           }
         }
         break;
@@ -5219,6 +5257,11 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
     std::printf("%c", 10);
   }
   if (options_.metal_layer && (frame_counter_ % 120 == 0 || log_texture_frame)) {
+    std::printf("[metal-area] frame=%llu render=%llu full=%llu expansions=%u size=%ux%u msaa=%d\n",
+                static_cast<unsigned long long>(frame.index),
+                static_cast<unsigned long long>(render_pixels),
+                static_cast<unsigned long long>(attachment_pixels), expanded_passes,
+                out_w_, out_h_, int(!options_.no_msaa));
     std::printf("[metal-ui] frame=%llu sprites=%u depth=%u cull=%u opaque=%u crowd=%s\n",
                 static_cast<unsigned long long>(frame.index), ui_sprites, ui_depth,
                 ui_cull, ui_opaque, options_.no_crowd ? "off" : "on");
@@ -6712,6 +6755,9 @@ void Renderer::ReloadTextures() { AsBackend(backend_)->ReloadTextures(); }
 void Renderer::SetAmbientOcclusion(float strength) { AsBackend(backend_)->SetAmbientOcclusion(strength); }
 void Renderer::SetCamera(float fov_y, float near_z, float far_z) {
   AsBackend(backend_)->SetCamera(fov_y, near_z, far_z);
+}
+void Renderer::SetMetalTileCulling(bool enabled) {
+  AsBackend(backend_)->SetMetalTileCulling(enabled);
 }
 void Renderer::SetMetalUI(bool enabled) {
   AsBackend(backend_)->SetMetalUI(enabled);
