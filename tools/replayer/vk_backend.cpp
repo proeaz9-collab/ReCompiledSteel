@@ -632,6 +632,7 @@ class Backend {
       camera_far_ = far_z;
     }
   }
+  void SetMetalUI(bool enabled) { options_.metal_ui = enabled; }
   void SetLowEnd(bool crowd, bool half_textures) {
     options_.no_crowd = !crowd;
     if (half_textures != options_.half_textures) {
@@ -2864,6 +2865,7 @@ bool Backend::Init(const RenderOptions& options) {
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     submit.commandBufferCount = 1;
     submit.pCommandBuffers = &cmd_;
+    if (options_.wait_foreground && !options_.wait_foreground()) return false;
     VK_CHECK(vkQueueSubmit(queue_, 1, &submit, VK_NULL_HANDLE));
     VK_CHECK(vkQueueWaitIdle(queue_));
   }
@@ -3789,6 +3791,7 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
   size_t inline_cursor = 0, indexed_cursor = 0;
   uint32_t drawn = 0, skipped = 0;
   uint32_t crowd_filtered = 0;
+  unsigned ui_sprites = 0, ui_depth = 0, ui_cull = 0, ui_opaque = 0;
   size_t stride_mismatch_logged = 0;
   size_t trace_ci = 0;
 
@@ -4374,6 +4377,32 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
       }
       alpha_threshold = key.alpha_test ? ref : 0.0f;
     }
+    // Pixel-space sprites seen in the iPad fight traces. Never force this
+    // state on indexed scene geometry, render-target copies or post effects.
+    if (options_.metal_layer && key.rs_valid && !indexed && stride == 20 &&
+        d.dispatch_caller == 0x821B1E94u && draw_vp_w == kWidth && draw_vp_h == kHeight &&
+        vs->container_fnv == 0x405BE2A6FDC8C3CDull && ps_id == 0x87730216AB2B033Cull &&
+        (d.texture_fmt[0] & 63u) == 20 && shared[0] > 1 &&
+        !frame_resolve_targets.count(d.textures[0])) {
+      ++ui_sprites;
+      ui_depth += (key.depth_ctl & 6u) != 0;
+      ui_cull += (key.cull & 3u) != 0;
+      ui_opaque += key.blend_ctl == 0;
+      if (log_texture_frame || (ui_sprites == 1 && frame_counter_ % 120 == 0)) {
+        std::printf("[metal-ui] frame=%llu cmd=%zu tex=%08X slot=%u depth=%X cull=%X "
+                    "blend=%08X alpha=%g compat=%d\n",
+                    static_cast<unsigned long long>(frame.index), size_t(trace_ci),
+                    d.textures[0], shared[0], key.depth_ctl, key.cull,
+                    key.blend_ctl, double(alpha_threshold), int(options_.metal_ui));
+      }
+      if (options_.metal_ui) {
+        key.depth_ctl = 0;
+        key.cull = 0;
+        // Keep authored additive and premultiplied modes. If the device
+        // shadow has blending off, restore the dispatcher's sprite blend.
+        if (!key.blend_ctl) key.blend_ctl = 6u | (7u << 8) | (1u << 16) | (7u << 24);
+      }
+    }
     const uint32_t pipeline_count_before = stat_pipe_n_;
     VkPipeline pipeline = GetPipeline(key, vs, ps);
     if (pipeline == VK_NULL_HANDLE) {
@@ -4929,6 +4958,7 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
   uint64_t acquire_ns = 0;
   if (options_.window && swapchain_ != VK_NULL_HANDLE && EnsurePresentResources()) {
     const auto acquire_start = std::chrono::steady_clock::now();
+    if (options_.wait_foreground && !options_.wait_foreground()) return false;
     const VkResult acq = vkAcquireNextImageKHR(device_, swapchain_, UINT64_MAX,
                                                acquire_sem_, VK_NULL_HANDLE,
                                                &present_index);
@@ -5102,6 +5132,7 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
     recording_fault_frame_.constant_bytes = cbuf_used_;
     recording_fault_frame_.depth_resolves = !options_.no_depth_resolves;
   }
+  if (options_.wait_foreground && !options_.wait_foreground()) return false;
   if (!StopForGpuError("vkQueueSubmit", vkQueueSubmit(queue_, 1, &submit, slots_[slot_].fence),
                        true)) {
     return false;
@@ -5119,6 +5150,7 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
     pi.swapchainCount = 1;
     pi.pSwapchains = &swapchain_;
     pi.pImageIndices = &present_index;
+    if (options_.wait_foreground && !options_.wait_foreground()) return false;
     const VkResult pr = vkQueuePresentKHR(queue_, &pi);
     if (pr == VK_ERROR_DEVICE_LOST) {
       return StopForGpuError("vkQueuePresentKHR", pr);
@@ -5185,6 +5217,11 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
       std::printf(" |");
     }
     std::printf("%c", 10);
+  }
+  if (options_.metal_layer && (frame_counter_ % 120 == 0 || log_texture_frame)) {
+    std::printf("[metal-ui] frame=%llu sprites=%u depth=%u cull=%u opaque=%u crowd=%s\n",
+                static_cast<unsigned long long>(frame.index), ui_sprites, ui_depth,
+                ui_cull, ui_opaque, options_.no_crowd ? "off" : "on");
   }
   if (!want_rgba) {
     uint32_t indexed = 0;
@@ -6675,6 +6712,9 @@ void Renderer::ReloadTextures() { AsBackend(backend_)->ReloadTextures(); }
 void Renderer::SetAmbientOcclusion(float strength) { AsBackend(backend_)->SetAmbientOcclusion(strength); }
 void Renderer::SetCamera(float fov_y, float near_z, float far_z) {
   AsBackend(backend_)->SetCamera(fov_y, near_z, far_z);
+}
+void Renderer::SetMetalUI(bool enabled) {
+  AsBackend(backend_)->SetMetalUI(enabled);
 }
 void Renderer::SetLowEnd(bool crowd, bool half_textures) {
   AsBackend(backend_)->SetLowEnd(crowd, half_textures);

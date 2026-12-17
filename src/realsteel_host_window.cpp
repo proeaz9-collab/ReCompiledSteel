@@ -26,6 +26,16 @@ namespace realsteel::host_window {
 #if defined(__APPLE__) && TARGET_OS_IOS
 namespace {
 SDL_MetalView metal_view = nullptr;
+
+bool SDLCALL MetalLifecycle(void*, SDL_Event* event) {
+  if (event->type == SDL_EVENT_WILL_ENTER_BACKGROUND ||
+      event->type == SDL_EVENT_DID_ENTER_BACKGROUND) {
+    native_present::SetMetalBackground(true);
+  } else if (event->type == SDL_EVENT_DID_ENTER_FOREGROUND) {
+    native_present::SetMetalBackground(false);
+  }
+  return true;
+}
 }
 #endif
 
@@ -59,6 +69,9 @@ void Attach(rex::ui::Window* window) {
         int width = 0, height = 0;
         if (SDL_GetWindowSizeInPixels(sdl_window, &width, &height) && width > 0 && height > 0) {
           native_present::SetHostWindowSize(uint32_t(width), uint32_t(height));
+        }
+        if (!SDL_AddEventWatch(MetalLifecycle, nullptr)) {
+          REXLOG_WARN("[host-window] Metal lifecycle watch failed: {}", SDL_GetError());
         }
         native_present::SetHostWindowMetal(layer, reinterpret_cast<void*>(loader));
       } else {
@@ -138,6 +151,7 @@ void Attach(rex::ui::Window* window) {
 
 void Detach() {
 #if defined(__APPLE__) && TARGET_OS_IOS
+  SDL_RemoveEventWatch(MetalLifecycle, nullptr);
   native_present::StopMetalPresentation();
   if (metal_view) {
     SDL_Metal_DestroyView(metal_view);

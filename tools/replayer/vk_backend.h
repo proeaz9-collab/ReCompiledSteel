@@ -100,6 +100,8 @@ struct RenderOptions {
   // CAMetalLayer from the host view. The host keeps it alive until the
   // renderer destroys its Vulkan surface.
   const void* metal_layer = nullptr;
+  bool (*wait_foreground)() = nullptr;  // false when stopping the render worker
+  bool metal_ui = true;
   // Pixel size of the host window right now. Needed where the surface has no
   // size of its own (Wayland) and to notice resizes there.
   void (*window_size)(uint32_t* width, uint32_t* height) = nullptr;
@@ -273,6 +275,7 @@ class Renderer {
   void SetQuality(bool msaa, uint32_t anisotropy, float sharpen);
   // Low-end settings (RenderOptions::no_crowd / half_textures); changing the
   // texture setting reloads the textures at the next frame.
+  void SetMetalUI(bool enabled);
   void SetLowEnd(bool crowd, bool half_textures);
   void ReloadTextures();  // every game texture is decoded again (texture pack on / off)
   void SetAmbientOcclusion(float strength);  // 0 = off

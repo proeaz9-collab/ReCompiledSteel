@@ -252,7 +252,7 @@ const std::vector<Setting>& Settings() {
       {"Graphics", "Depth of field", "realsteel_native_dof", Kind::kToggle,
        "false", "The game's background blur."},
       // Low-end options (2026-10-15): the defaults are the game as made.
-      {"Graphics", "Crowd", "realsteel_native_crowd", Kind::kToggle, kIPad ? "false" : "true",
+      {"Graphics", "Crowd", "realsteel_native_crowd", Kind::kToggle, "true",
        "The audience in the stands. Off is faster on slow devices."},
       {"Graphics", "Texture quality", "realsteel_native_texture_quality", Kind::kChoice,
        "full",
@@ -265,6 +265,8 @@ const std::vector<Setting>& Settings() {
        "normal speed and shows fewer frames, instead of running in slow motion. "
        "Some screens may flicker or miss an image."},
 #if defined(__APPLE__) && TARGET_OS_IOS
+      {"Graphics", "HUD compatibility", "realsteel_metal_ui", Kind::kToggle, "true",
+       "Keep interface sprites visible over the arena. Turn off to compare with original draw state."},
       {"Graphics", "Texture diagnostics", "", Kind::kAction, "Log next frame",
        "Write texture bindings and render passes for the next frame to rs_native_print.log.",
        {}, 0, 1, &realsteel::native_present::RequestTextureTrace},
@@ -1757,7 +1759,6 @@ void LoadSavedSettings() {
       {"realsteel_native_resolution", "1280x720"},
       {"realsteel_native_aa", "msaa"},
       {"realsteel_native_anisotropy", "8"},
-      {"realsteel_native_crowd", "true"},
       {"realsteel_show_fps", "false"},
       {"realsteel_touch_size", "1"},
     };

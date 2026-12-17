@@ -3,6 +3,7 @@
 #include "texture_decode.h"
 #include <atomic>
 #include <cstdio>
+#include <future>
 #include <vector>
 
 // Run with a Vulkan validation layer and synchronization validation enabled.
@@ -18,11 +19,25 @@ struct Source : rs::vk::TextureSource {
   }
 };
 
+namespace {
+std::promise<void> reached_submit;
+std::promise<void> resume;
+std::atomic<bool> paused{false};
+bool WaitForeground() {
+  if (paused.exchange(false)) {
+    reached_submit.set_value();
+    resume.get_future().wait();
+  }
+  return true;
+}
+}
+
 int main() {
   Source source;
   rs::vk::RenderOptions options{};
   options.texture_source = &source;
   options.window = false;
+  options.wait_foreground = &WaitForeground;
   options.metal_layer = reinterpret_cast<void*>(1);
   options.validation = true;
   options.shaders_dir = ".";
@@ -53,5 +68,14 @@ int main() {
   if (source.fetches != 2) return 7;
   renderer.ReloadTextures();
   if (!renderer.Render(frame, rgba) || source.fetches != 4) return 8;
+  // Simulate the OS suspending the app while a frame is being recorded.
+  paused = true;
+  auto pending = std::async(std::launch::async, [&] { return renderer.Render(frame, rgba); });
+  const bool reached = reached_submit.get_future().wait_for(std::chrono::seconds(5)) ==
+                       std::future_status::ready;
+  const bool blocked = pending.wait_for(std::chrono::milliseconds(10)) == std::future_status::timeout;
+  resume.set_value();
+  if (!pending.get() || !reached || !blocked || rgba.empty() || rgba[2] < 250) return 9;
+  std::puts("Submission paused and resumed");
   std::puts("Repeated passes and back-to-back depth copies completed");
 }

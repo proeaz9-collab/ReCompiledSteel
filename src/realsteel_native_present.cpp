@@ -126,6 +126,8 @@ REXCVAR_DEFINE_BOOL(realsteel_native_stretch, false, "Real Steel",
 REXCVAR_DEFINE_BOOL(realsteel_native_prerotate, true, "Real Steel",
                     "Android: draw the picture turned to the screen panel's own "
                     "orientation (off: let Android turn it)");
+REXCVAR_DEFINE_BOOL(realsteel_metal_ui, true, "Real Steel",
+                    "Use screen-space state for iPad HUD sprites");
 REXCVAR_DEFINE_BOOL(realsteel_native_crowd, true, "Real Steel",
                     "Draw the audience in the stands (off: faster on slow devices)");
 REXCVAR_DEFINE_STRING(realsteel_native_texture_quality, "full", "Real Steel",
@@ -438,6 +440,16 @@ void HostWindowSize(uint32_t* width, uint32_t* height) {
   *height = uint32_t(size);
 }
 std::atomic<bool> g_failed{false};
+std::atomic<bool> g_metal_background{false};
+#if defined(__APPLE__) && TARGET_OS_IOS
+// The SDL callback must not block the main thread. Sleep only the render
+// worker, including when a device loss races with suspension.
+bool WaitMetalForeground() {
+  std::unique_lock lock(g_handoff_mutex);
+  g_handoff_cv.wait(lock, [] { return !g_metal_background.load() || g_failed.load(); });
+  return !g_failed.load();
+}
+#endif
 std::atomic<bool> g_worker_started{false};
 std::atomic<uint64_t> g_guest_frame_end_ns{0};
 std::atomic<uint64_t> g_guest_serialize_ns{0};
@@ -474,6 +486,8 @@ void WorkerMain() {
   options.android_window = g_host_android_window.load();
 #if defined(__APPLE__) && TARGET_OS_IOS
   options.metal_layer = g_host_metal_layer.load();
+  options.wait_foreground = &WaitMetalForeground;
+  if (!WaitMetalForeground()) return;
   if (!options.metal_layer) {
     REXLOG_ERROR("[native-present] iPadOS requires a Metal view");
     g_failed.store(true);
@@ -579,6 +593,7 @@ void WorkerMain() {
         g_consumed_cv.notify_all();
       }
     }
+    if (options.wait_foreground && !options.wait_foreground()) break;
     static rs::capture::FrameData parsed;
     std::string error;
     const auto t_parse = std::chrono::steady_clock::now();
@@ -665,6 +680,7 @@ void WorkerMain() {
     renderer->SetAspectMask2D(REXCVAR_GET(realsteel_native_aspect_mask_2d));
     renderer->SetFullCapture(REXCVAR_GET(realsteel_capture_full));
     renderer->SetPrerotate(REXCVAR_GET(realsteel_native_prerotate));
+    if (options.metal_layer) renderer->SetMetalUI(REXCVAR_GET(realsteel_metal_ui));
     renderer->SetLowEnd(REXCVAR_GET(realsteel_native_crowd),
                         REXCVAR_GET(realsteel_native_texture_quality) == "half");
     renderer->SetAmbientOcclusion(float(REXCVAR_GET(realsteel_ambient_occlusion)));
@@ -822,6 +838,7 @@ void WorkerMain() {
         options.no_dof = true;
         REXLOG_WARN("[native-present] Metal recovery {} after {}x{}, retry {}x{} without depth copies",
                     recovery.attempts, internal_w, internal_h, retry.w, retry.h);
+        if (options.wait_foreground && !options.wait_foreground()) break;
         renderer.reset();
         renderer = std::make_unique<rs::vk::Renderer>();
         if (renderer->Init(options)) {
@@ -901,6 +918,15 @@ void SetHostWindow(void* native_handle) { g_host_window.store(native_handle); }
 void SetHostWindowMetal(const void* layer, void* get_instance_proc_addr) {
   rs::vk::SetVulkanLoader(get_instance_proc_addr);
   g_host_metal_layer.store(layer);
+}
+
+void SetMetalBackground(bool background) {
+  {
+    std::lock_guard lock(g_handoff_mutex);
+    g_metal_background.store(background);
+  }
+  g_handoff_cv.notify_all();
+  g_consumed_cv.notify_all();
 }
 
 void StopMetalPresentation() {
@@ -1032,7 +1058,7 @@ void OnFrameData(uint8_t* base, rs::capture::FrameData& frame) {
 namespace {
 void Publish(uint8_t* base, Handoff& bytes) {
   std::unique_lock<std::mutex> lock(g_handoff_mutex);
-  if (g_failed.load()) return;
+  if (g_failed.load() || g_metal_background.load()) return;
   if (!g_worker_started.exchange(true)) {
     g_base = base;
 #if defined(__APPLE__) && TARGET_OS_IOS
@@ -1060,13 +1086,13 @@ void Publish(uint8_t* base, Handoff& bytes) {
     constexpr auto wait_limit = std::chrono::milliseconds(200);
 #endif
     if (!g_consumed_cv.wait_for(lock, wait_limit, [] {
-          return g_pending.empty() || g_failed.load();
+          return g_pending.empty() || g_failed.load() || g_metal_background.load();
         })) {
       REXLOG_WARN("[native-present] replacing a pending frame after a {} ms renderer stall",
                   std::chrono::duration_cast<std::chrono::milliseconds>(wait_limit).count());
     }
   }
-  if (g_failed.load()) return;
+  if (g_failed.load() || g_metal_background.load()) return;
   if (!g_pending.empty()) ++g_dropped;  // replaced unseen
   // Swap, not copy: a fight frame is 5-8 MB. The caller gets the buffer the
   // worker finished with back (capacity kept on both sides).

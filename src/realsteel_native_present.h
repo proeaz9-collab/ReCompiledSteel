@@ -48,6 +48,7 @@ bool WantsFrameBytes();
 // window - used when the GPU plugin is off and nothing else draws there.
 void SetHostWindow(void* native_handle);
 void SetHostWindowMetal(const void* layer, void* get_instance_proc_addr);
+void SetMetalBackground(bool background);
 void StopMetalPresentation();
 // The same for Linux: X11 (display, window id) or Wayland (display, surface)
 // handles of the game's window; unused pairs are null / 0.
