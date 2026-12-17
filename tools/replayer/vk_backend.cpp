@@ -699,6 +699,7 @@ class Backend {
 
   VkInstance instance_ = VK_NULL_HANDLE;
   VkPhysicalDevice phys_ = VK_NULL_HANDLE;
+  VkSampleCountFlags attachment_samples_ = VK_SAMPLE_COUNT_1_BIT;
   VkDevice device_ = VK_NULL_HANDLE;
   uint32_t queue_family_ = 0;
   VkQueue queue_ = VK_NULL_HANDLE;
@@ -1400,6 +1401,21 @@ bool Backend::InitVulkan(bool validation) {
   VkPhysicalDeviceProperties props;
   vkGetPhysicalDeviceProperties(phys_, &props);
   std::printf("[vk] using %s\n", props.deviceName);
+  // The same count must work for both attachments. Some devices expose 4x
+  // but not 2x, and drivers can accept invalid requests without failing.
+  auto supported_samples = [&](VkFormat format, VkImageUsageFlags usage) {
+    VkImageFormatProperties image{};
+    if (vkGetPhysicalDeviceImageFormatProperties(phys_, format, VK_IMAGE_TYPE_2D,
+            VK_IMAGE_TILING_OPTIMAL, usage, 0, &image) != VK_SUCCESS) {
+      return VkSampleCountFlags(VK_SAMPLE_COUNT_1_BIT);
+    }
+    return image.sampleCounts;
+  };
+  attachment_samples_ = supported_samples(VK_FORMAT_R8G8B8A8_UNORM,
+                                           VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) &
+                        supported_samples(VK_FORMAT_D32_SFLOAT,
+                                           VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT);
+  std::printf("[vk] color/depth sample mask=0x%X\n", attachment_samples_);
   {
     // Which driver is running (bug reports): name, build, version.
     VkPhysicalDeviceDriverProperties drv{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
@@ -4373,6 +4389,7 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
     if (frame.version >= 14 && !options_.no_msaa) {
       const uint32_t m = (d.rs2[2] >> 16) & 3u;
       draw_samples = m == 1 ? 2u : m == 2 ? 4u : 1u;
+      if (!(attachment_samples_ & draw_samples)) draw_samples = 1;
     }
     if (rendering_active && cur_rt != nullptr &&
         cur_rt->ms_failed_frame == frame_counter_) {
@@ -4711,6 +4728,9 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
         break;
       }
       case 39: {  // SetRenderTargetOrDS: pass boundary + surface identity.
+        // A filtered pass can contain a clear but no surviving draw. Do not
+        // carry its clear over to the next target.
+        if (pending_clear && !rendering_active) begin_pass();
         end_pass();
         pass_resumable = false;
         // D3D semantics: SetRenderTarget resets the viewport to the full
@@ -4838,9 +4858,10 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
       // being flushed "in passing" at the next dispatcher draw.
       case 56: {
         size_t best = frame.draws.size();
-        for (size_t c : {indexed_cursor, inline_cursor}) {
-          const DrawKind want =
-              c == indexed_cursor ? DrawKind::kIndexed : DrawKind::kInline;
+        // Both cursors start at zero. Comparing their values incorrectly
+        // searched the indexed stream twice for an initial inline callback.
+        for (DrawKind want : {DrawKind::kIndexed, DrawKind::kInline}) {
+          const size_t c = want == DrawKind::kIndexed ? indexed_cursor : inline_cursor;
           for (size_t i = c; i < frame.draws.size(); ++i) {
             const DrawRecord& d = frame.draws[i];
             if (d.kind != want) continue;
@@ -4885,6 +4906,13 @@ bool Backend::RenderFrame(const FrameData& frame, std::vector<uint8_t>& rgba,
   }
 
   if (gpu_failed_) return false;
+  // The final pass need not have an explicit resolve. Apply a pending clear
+  // even if all draws were filtered, otherwise stale pixels survive.
+  if (pending_clear && !rendering_active) {
+    begin_pass();
+    if (!rendering_active) return false;
+    if (cur_rt == final_rt) last_draw_rt = final_rt;
+  }
   end_pass();
   if (draw_list_once_) {
     std::printf("[drawlist] end of frame %llu (scene composite %s)\n",
